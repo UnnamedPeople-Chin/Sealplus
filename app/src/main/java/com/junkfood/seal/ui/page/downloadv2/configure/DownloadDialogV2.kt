@@ -85,6 +85,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -246,11 +248,17 @@ fun DownloadDialog(
 ) {
     var showVideoPresetDialog by remember { mutableStateOf(false) }
     var showAudioPresetDialog by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     SealModalBottomSheet(
         sheetState = sheetState,
         contentPadding = PaddingValues(),
-        onDismissRequest = { onActionPost(Action.HideSheet) },
+        onDismissRequest = {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            onActionPost(Action.HideSheet)
+        },
     ) {
         DownloadDialogContent(
             modifier = modifier,

@@ -110,7 +110,14 @@ private fun Format.toDisplayTitle(): String {
     if (match != null) return "${match.groupValues[1]}\u00d7${match.groupValues[2]}"
 
     // 4. Audio-only
-    if (isAudioOnly()) return formatNote?.takeIf { it.isNotBlank() } ?: "Audio"
+    if (isAudioOnly()) {
+        val base = formatNote?.takeIf { it.isNotBlank() } ?: "Audio"
+        val langLabel =
+            language?.takeIf { it.isNotBlank() && !base.contains(it, ignoreCase = true) }?.let {
+                if ((languagePreference ?: -1) >= 10) "[$it, orig]" else "[$it]"
+            }
+        return connectWithBlank(base, langLabel.orEmpty())
+    }
 
     // 5. Fallback
     return formatId ?: raw.ifBlank { "Unknown" }
@@ -287,7 +294,7 @@ fun SuggestedFormatItem(
     val duration = videoInfo.duration ?: 0.0
 
     val containsVideo = requestedFormats.any { it.containsVideo() }
-    val containsAudio = requestedFormats.any { it.containsVideo() }
+    val containsAudio = requestedFormats.any { it.containsAudio() }
 
     val title = requestedFormats.joinToString(separator = " + ") { it.toDisplayTitle() }
 
@@ -365,7 +372,8 @@ fun FormatItem(
 
         val firstLineText = connectWithDelimiter(fileSizeText, tbrText, delimiter = " ")
 
-        val secondLineText = connectWithDelimiter(ext, codec, delimiter = " ").uppercase()
+        val langTag = if (formatInfo.isAudioOnly() && !language.isNullOrBlank()) "[$language]" else null
+        val secondLineText = connectWithDelimiter(ext, codec, langTag, delimiter = " ").uppercase()
 
         FormatItem(
             modifier = modifier,
@@ -375,7 +383,8 @@ fun FormatItem(
             firstLineText = firstLineText,
             secondLineText = secondLineText,
             listViewFileSizeText = fileSizeText,
-            listViewBitrateCodecText = connectWithDelimiter(tbrText, codec, delimiter = " "),
+            listViewBitrateCodecText =
+                connectWithDelimiter(tbrText, codec, langTag?.uppercase(), delimiter = " "),
             listViewFormatExt = ext?.uppercase() ?: "",
             outlineColor = outlineColor,
             containerColor = containerColor,

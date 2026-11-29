@@ -50,6 +50,12 @@ interface VideoInfoDao {
     @Query("select * from DownloadedVideoInfo where videoPath = :path")
     suspend fun getInfoByPath(path: String): DownloadedVideoInfo?
 
+    @Query("SELECT * FROM DownloadedVideoInfo WHERE videoId = :videoId")
+    suspend fun getInfoListByVideoId(videoId: String): List<DownloadedVideoInfo>
+
+    @Query("SELECT * FROM DownloadedVideoInfo WHERE videoId = :videoId")
+    fun getInfoListByVideoIdBlocking(videoId: String): List<DownloadedVideoInfo>
+
     @Transaction
     suspend fun insertInfoDistinctByPath(
         videoInfo: DownloadedVideoInfo,

@@ -218,8 +218,32 @@ object DatabaseUtil {
                     FileUtil.deleteTempFilesForTask(baseName, info.videoId)
                     FileUtil.deleteFile(info.videoPath)
                 }
+                if (info.videoId.isNotBlank()) {
+                    val stillExistsOnDisk =
+                        File(info.videoPath).exists() ||
+                            dao.getInfoListByVideoId(info.videoId).any { File(it.videoPath).exists() }
+                    if (!stillExistsOnDisk) {
+                        FileUtil.removeEntryFromArchiveFile(
+                            archiveFile = with(FileUtil) { context.getArchiveFile() },
+                            extractor = info.extractor,
+                            videoId = info.videoId,
+                        )
+                    }
+                }
             }
         }
+
+    fun getExistingMediaTypesForVideoId(videoId: String): Pair<Boolean, Boolean> {
+        if (videoId.isBlank()) return false to false
+        val existing =
+            dao.getInfoListByVideoIdBlocking(videoId).filter { info ->
+                info.videoPath.startsWith("content://") || File(info.videoPath).exists()
+            }
+        val audioRegex = Regex(AUDIO_REGEX, RegexOption.IGNORE_CASE)
+        val hasAudio = existing.any { audioRegex.containsMatchIn(it.videoPath) }
+        val hasVideo = existing.any { !audioRegex.containsMatchIn(it.videoPath) }
+        return hasVideo to hasAudio
+    }
 
     suspend fun getInfoById(id: Int): DownloadedVideoInfo = dao.getInfoById(id)
 

@@ -11,6 +11,18 @@ import com.junkfood.seal.util.VideoInfo
 import kotlin.math.roundToInt
 
 object TaskFactory {
+    internal fun buildFormatSelector(
+        formatList: List<Format>,
+        allFormats: List<Format>? = null,
+    ): String =
+        formatList.joinToString(separator = "+") { fmt ->
+            val id = fmt.formatId.toString()
+            val hasDuplicateId =
+                !fmt.language.isNullOrBlank() &&
+                    (allFormats?.count { it.formatId == fmt.formatId } ?: 0) > 1
+            if (hasDuplicateId) "$id[language=${fmt.language}]" else id
+        }
+
     /**
      * @return A [TaskWithState] with extra configurations made by user in the custom format
      *   selection page
@@ -41,7 +53,7 @@ object TaskFactory {
         val videoFormats = formatList.filter { it.containsVideo() }
         val audioOnly = isAudioOnlyDownload ?: (audioOnlyFormats.isNotEmpty() && videoFormats.isEmpty())
         val mergeAudioStream = audioOnlyFormats.size > 1
-        val formatId = formatList.joinToString(separator = "+") { it.formatId.toString() }
+        val formatId = buildFormatSelector(formatList, videoInfo.formats)
         
         // Check if we're merging video and audio (common for high-quality downloads)
         val isMergingVideoAudio = videoFormats.isNotEmpty() && audioOnlyFormats.isNotEmpty()
@@ -76,7 +88,9 @@ object TaskFactory {
                     }
                 }
 
-        val task = Task(url = info.originalUrl.toString(), preferences = preferences)
+        val taskUrl =
+            (info.webpageUrl?.takeIf { it.isNotBlank() } ?: info.originalUrl).orEmpty()
+        val task = Task(url = taskUrl, preferences = preferences)
         val state =
             Task.State(
                 downloadState = ReadyWithInfo,

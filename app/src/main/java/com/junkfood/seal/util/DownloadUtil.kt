@@ -48,6 +48,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
@@ -245,13 +246,18 @@ object DownloadUtil {
 
     const val EXTENSION = ".%(ext)s"
 
-    private const val ID = "[%(id)s]"
+    private const val ID = "[%(id).32B]"
+
+    private const val LEGACY_OUTPUT_TEMPLATE_ID = "%(title).200B [%(id)s].%(ext)s"
 
     private const val CLIP_TIMESTAMP = "%(section_start)d-%(section_end)d"
 
     const val OUTPUT_TEMPLATE_DEFAULT = BASENAME + EXTENSION
 
     const val OUTPUT_TEMPLATE_ID = "$BASENAME $ID$EXTENSION"
+
+    internal fun migrateOutputTemplate(template: String): String =
+        if (template == LEGACY_OUTPUT_TEMPLATE_ID) OUTPUT_TEMPLATE_ID else template
 
     private const val OUTPUT_TEMPLATE_CLIPS = "$BASENAME [$CLIP_TIMESTAMP]$EXTENSION"
 
@@ -274,6 +280,9 @@ object DownloadUtil {
     private val PINTEREST_HOST_REGEX =
         Regex("""^(?:[a-z0-9-]+\.)*pinterest\.[a-z.]+$""", RegexOption.IGNORE_CASE)
 
+    private val YOUTUBE_WATCH_HOST_REGEX =
+        Regex("""^(?:www\.|m\.|music\.)?youtube\.com$""", RegexOption.IGNORE_CASE)
+
     private val PINTEREST_PIN_PATH_REGEX = Regex("""^/pin/(?:[\w-]+--)?(\d+)""")
 
     private val PINTEREST_PIN_ANYWHERE_REGEX = Regex("""/pin/(?:[\w-]+--)?(\d+)""")
@@ -284,13 +293,62 @@ object DownloadUtil {
             RegexOption.IGNORE_CASE,
         )
 
-    private fun canonicalizePinterestUrl(url: String): String {
-        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return url
+    internal fun parseQueryParam(rawQuery: String?, key: String): String? {
+        if (rawQuery.isNullOrBlank()) return null
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
+            val decodedKey =
+                runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
+            if (decodedKey == key) {
+                val rawVal = if (eq >= 0) pair.substring(eq + 1) else ""
+                return runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
+            }
+        }
+        return null
+    }
+
+    internal fun normalizeYouTubeMixUrl(url: String): String {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return url
+        if (!YOUTUBE_WATCH_HOST_REGEX.matches(host) || uri.path != "/watch") return url
+        val v = parseQueryParam(uri.rawQuery, "v")
+        val list = parseQueryParam(uri.rawQuery, "list")
+        val isAutoMix =
+            !v.isNullOrBlank() &&
+                list != null &&
+                (list.startsWith("RDAMVM") ||
+                    list.startsWith("RDMM") ||
+                    list.startsWith("RDEM") ||
+                    list == "RD$v")
+        if (!isAutoMix) return url
+        val keptParams =
+            uri.rawQuery
+                ?.split('&')
+                ?.filter { pair ->
+                    if (pair.isEmpty()) return@filter false
+                    val eq = pair.indexOf('=')
+                    val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
+                    val k =
+                        runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
+                    k != "list" && k != "index"
+                }
+                .orEmpty()
+        val scheme = uri.scheme ?: "https"
+        val authority = uri.rawAuthority ?: host
+        val query = if (keptParams.isEmpty()) "v=$v" else keptParams.joinToString("&")
+        val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
+        return "$scheme://$authority/watch?$query$fragment"
+    }
+
+    internal fun canonicalizePinterestUrl(url: String): String {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return url
         val host = uri.host?.lowercase(Locale.ROOT) ?: return url
         if (!PINTEREST_HOST_REGEX.matches(host)) return url
         val path = uri.path ?: return url
         if (path.startsWith("/login")) {
-            val next = uri.getQueryParameter("next")
+            val next = parseQueryParam(uri.rawQuery, "next")
             val pinId = next?.let { PINTEREST_PIN_ANYWHERE_REGEX.find(it)?.groupValues?.get(1) }
             if (pinId != null) {
                 return "https://www.pinterest.com/pin/$pinId/"
@@ -300,18 +358,18 @@ object DownloadUtil {
         return "https://www.pinterest.com/pin/${match.groupValues[1]}/"
     }
 
-    private fun normalizeInputUrl(rawUrl: String): String {
+    internal fun normalizeInputUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return trimmed
-        val preCanonical = canonicalizePinterestUrl(trimmed)
-        if (preCanonical != trimmed) return preCanonical
+        val preCleaned = canonicalizePinterestUrl(normalizeYouTubeMixUrl(trimmed))
+        if (preCleaned != trimmed) return preCleaned
 
         var current = trimmed
         repeat(5) {
-            val canonical = canonicalizePinterestUrl(current)
+            val canonical = canonicalizePinterestUrl(normalizeYouTubeMixUrl(current))
             if (canonical != current) return canonical
 
-            val uri = runCatching { Uri.parse(current) }.getOrNull() ?: return current
+            val uri = runCatching { URI(current) }.getOrNull() ?: return current
             val host = uri.host?.lowercase(Locale.ROOT) ?: return current
             if (host !in SHORTLINK_HOSTS) return current
 
@@ -341,7 +399,7 @@ object DownloadUtil {
             if (nextLocation == current) return current
             current = nextLocation
         }
-        return canonicalizePinterestUrl(current)
+        return canonicalizePinterestUrl(normalizeYouTubeMixUrl(current))
     }
 
     private fun extractPinterestCanonicalUrlFromError(throwable: Throwable): String? {
@@ -625,6 +683,7 @@ object DownloadUtil {
         val mergeAudioStream: Boolean,
         val mergeToMkv: Boolean,
         val downloadDocs: Boolean = false,
+        val preferOriginalAudio: Boolean = true,
     ) {
         companion object {
             val EMPTY =
@@ -680,6 +739,7 @@ object DownloadUtil {
                     mergeToMkv = false,
                     useCustomAudioPreset = false,
                     downloadDocs = false,
+                    preferOriginalAudio = false,
                 )
 
             fun createFromPreferences(): DownloadPreferences {
@@ -728,7 +788,7 @@ object DownloadUtil {
                     newTitle = "",
                     userAgentString =
                         USER_AGENT_STRING.run { if (USER_AGENT.getBoolean()) getString() else "" },
-                    outputTemplate = OUTPUT_TEMPLATE.getString(),
+                    outputTemplate = migrateOutputTemplate(OUTPUT_TEMPLATE.getString()),
                     useDownloadArchive = DOWNLOAD_ARCHIVE.getBoolean(),
                     embedMetadata = EMBED_METADATA.getBoolean(),
                     restrictFilenames = RESTRICT_FILENAMES.getBoolean(),
@@ -738,6 +798,7 @@ object DownloadUtil {
                     mergeAudioStream = false,
                     mergeToMkv =
                         (downloadSubtitle && embedSubtitle) || MERGE_OUTPUT_MKV.getBoolean(),
+                    preferOriginalAudio = PREFER_ORIGINAL_AUDIO.getBoolean(),
                 )
             }
         }
@@ -1129,13 +1190,36 @@ object DownloadUtil {
             return@run sorter
         }
 
+    internal fun resolveFormatSorter(
+        formatSorting: Boolean,
+        sortingFields: String,
+        preferOriginalAudio: Boolean,
+        presetSorter: String,
+    ): String {
+        val base = if (formatSorting && sortingFields.isNotEmpty()) sortingFields else presetSorter
+        return if (
+            preferOriginalAudio &&
+                !base.split(",").any { it.trim().removePrefix("+") == "lang" }
+        ) {
+            connectWithDelimiter("lang", base, delimiter = ",")
+        } else {
+            base
+        }
+    }
+
     private fun YoutubeDLRequest.applyFormatSorter(
         preferences: DownloadPreferences,
         sorter: String,
     ) =
         preferences.run {
-            if (formatSorting && sortingFields.isNotEmpty()) addOption("-S", sortingFields)
-            else if (sorter.isNotEmpty()) addOption("-S", sorter) else {}
+            val finalSorter =
+                resolveFormatSorter(
+                    formatSorting = formatSorting,
+                    sortingFields = sortingFields,
+                    preferOriginalAudio = preferOriginalAudio,
+                    presetSorter = sorter,
+                )
+            if (finalSorter.isNotEmpty()) addOption("-S", finalSorter)
         }
 
     @CheckResult
@@ -1368,6 +1452,7 @@ object DownloadUtil {
 
             request.apply {
                     addOption("--no-mtime")
+                    addOption("--windows-filenames")
                     addOption("--continue")
                     enableRetryOptions()
                     enableQuickJsIfAvailable()
@@ -1393,17 +1478,26 @@ object DownloadUtil {
                     }
                     if (useDownloadArchive) {
                         val archiveFile = context.getArchiveFile()
-                        val archiveTarget = "${videoInfo.extractor} ${videoInfo.id}"
-                        val alreadyDownloaded = archiveFile.exists() &&
-                            archiveFile.bufferedReader().useLines { lines ->
-                                lines.any { it.trimEnd() == archiveTarget }
-                            }
-                        if (alreadyDownloaded) {
-                            return Result.failure(
-                                YoutubeDLException(
-                                    context.getString(R.string.download_archive_error)
-                                )
+                        val inArchive =
+                            FileUtil.containsArchiveEntry(
+                                archiveFile = archiveFile,
+                                extractorKey = videoInfo.extractorKey,
+                                extractor = videoInfo.extractor,
+                                videoId = videoInfo.id,
                             )
+                        if (inArchive) {
+                            val (hasVideo, hasAudio) =
+                                DatabaseUtil.getExistingMediaTypesForVideoId(videoInfo.id)
+                            val allowSeparateMediaType =
+                                (extractAudio && hasVideo && !hasAudio) ||
+                                    (!extractAudio && hasAudio && !hasVideo)
+                            if (!allowSeparateMediaType) {
+                                return Result.failure(
+                                    YoutubeDLException(
+                                        context.getString(R.string.download_archive_error)
+                                    )
+                                )
+                            }
                         } else {
                             useDownloadArchive()
                         }
@@ -1576,6 +1670,7 @@ object DownloadUtil {
                 FileUtil.scanFileToMediaLibraryPostDownload(
                         title = fileName,
                         downloadDir = downloadPath,
+                        videoId = videoInfo.id,
                     )
                     .run {
                         if (privateMode) Result.success(emptyList())
@@ -1599,6 +1694,12 @@ object DownloadUtil {
             }
         }
 
+    internal fun sanitizeCustomCommandUrls(rawUrl: String): List<String> =
+        rawUrl
+            .split(Regex("[\r\n\t ]+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("-") }
+
     @CheckResult
     fun executeCustomCommandTask(
         urlString: String,
@@ -1607,7 +1708,12 @@ object DownloadUtil {
         preferences: DownloadPreferences,
         progressCallback: ((Float, Long, String) -> Unit),
     ): Result<YoutubeDLResponse> {
-        val urlList = urlString.split(Regex("[\n ]")).filter { it.isNotBlank() }
+        val urlList = sanitizeCustomCommandUrls(urlString)
+        if (urlList.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException(context.getString(R.string.invalid_input))
+            )
+        }
 
         val request =
             with(preferences) {
@@ -1653,7 +1759,17 @@ object DownloadUtil {
         downloadPreferences.run {
             val taskId = Downloader.makeKey(url = url, templateName = template.name)
             val notificationId = taskId.toNotificationId()
-            val urlList = url.split(Regex("[\n ]")).filter { it.isNotBlank() }
+            val urlList = sanitizeCustomCommandUrls(url)
+            if (urlList.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    Downloader.onTaskError(
+                        context.getString(R.string.invalid_input),
+                        template,
+                        url,
+                    )
+                }
+                return@run
+            }
 
             App.applicationScope.launch(Dispatchers.Main) {
                 context.makeToast(R.string.start_execute)

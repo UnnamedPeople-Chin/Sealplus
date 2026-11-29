@@ -5,6 +5,22 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-11-29
+
+### 🛡️ Security & Stability
+- **Quick Download Custom-Command Hardening** ([Seal #2585](https://github.com/JunkFood02/Seal/issues/2585)): Validate `ACTION_VIEW` URLs with `matchUrlFromSharedText()` and strip leading-dash option tokens (`sanitizeCustomCommandUrls()`) before passing URLs to `YoutubeDLRequest`.
+- **Thread-Safe Task State Mutations** ([Seal #2666](https://github.com/JunkFood02/Seal/issues/2666)): Synchronize all background `taskStateMap` mutations inside `Snapshot.withMutableSnapshot` to prevent Compose snapshot `IllegalStateException` crashes.
+
+### 🐛 Bug Fixes
+- **YouTube Music Radio/Mix URLs** ([SealPlus #41](https://github.com/MaheshTechnicals/Sealplus/issues/41)): Strip auto-generated Mix/Radio query parameters (`RDAMVM...`, `RDMM...`, `RDEM...`, `RD<id>`) so YouTube Music single tracks fetch reliably.
+- **Download Archive Sync & Separate Audio/Video** ([Seal #2065](https://github.com/JunkFood02/Seal/issues/2065), [#1988](https://github.com/JunkFood02/Seal/issues/1988), [#2689](https://github.com/JunkFood02/Seal/issues/2689)): Automatically prune `archive.txt` entries when deleting downloaded items from disk, and allow downloading audio/video separately when only the opposite media type exists locally.
+- **Bounded Output Template ID & Safe Filenames** ([Seal PR #2634](https://github.com/JunkFood02/Seal/pull/2634), [PR #2569](https://github.com/JunkFood02/Seal/pull/2569), [Seal #2662](https://github.com/JunkFood02/Seal/issues/2662)): Cap `[%(id).32B]` (migrating legacy `[%(id)s]`), enable `--windows-filenames`, sanitize SAF document filenames, and match truncated IDs / sanitized stems when scanning downloaded files.
+- **WhatsApp / Third-Party Media Sharing** ([Seal #889](https://github.com/JunkFood02/Seal/issues/889)): Fix `ACTION_SEND` share intent (`setDataAndType(null, mimeType)` + extension MIME fallback) so shared videos/audio attach properly in WhatsApp and other apps.
+
+### 🎵 Audio, Format Selection & UI Polish
+- **Prefer Original Audio Track** ([Seal #2687](https://github.com/JunkFood02/Seal/issues/2687), [Seal PR #2628](https://github.com/JunkFood02/Seal/pull/2628)): Added Settings → Format → **Prefer original audio** (`-S lang`), track language/original badges on format cards, qualified duplicate HLS format selectors (`id[language=...]`), and avoided duplicating auto audio when user selects an explicit audio track.
+- **Format Card & Bottom Sheet Polish** ([Seal PR #2464](https://github.com/JunkFood02/Seal/pull/2464), [SealPlus PR #40](https://github.com/MaheshTechnicals/Sealplus/pull/40)): Hide soft keyboard on dismiss of `DownloadDialog`, fix `SuggestedFormatItem` audio icon check, and wire `<monochrome>` adaptive launcher icon support.
+
 ## [3.2.1] - 2026-11-28
 
 ### 🐛 Bug Fixes

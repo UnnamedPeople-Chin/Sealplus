@@ -9,6 +9,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.junkfood.seal.App
 import com.junkfood.seal.R
@@ -134,7 +135,11 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
     @Volatile private var networkPauseJob: Job? = null
     @Volatile private var networkDegradedAtMs: Long = 0L
     private val backupLock = Any()
+    private val stateMapLock = Any()
     @Volatile private var isCleaningUp = false
+
+    private inline fun <T> mutateTaskState(block: () -> T): T =
+        synchronized(stateMapLock) { Snapshot.withMutableSnapshot(block) }
 
     // Held only while at least one task is Running/FetchingInfo. Without this, Doze mode can
     // suspend the CPU mid-download even while the foreground service notification is showing —
@@ -377,7 +382,7 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
                         }
                     state.copy(downloadState = downloadState)
                 }
-        taskStateMap.putAll(taskList)
+        mutateTaskState { taskStateMap.putAll(taskList) }
     }
 
     private fun isPendingOrActive(downloadState: DownloadState): Boolean =
@@ -410,12 +415,12 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
 
     override fun enqueue(task: Task) {
         val state = Task.State(Idle, null, Task.ViewState(url = task.url, title = task.url))
-        taskStateMap += task to state
+        mutateTaskState { taskStateMap += task to state }
         syncServiceAfterEnqueue(task)
     }
 
     override fun enqueue(task: Task, state: Task.State) {
-        taskStateMap += task to state
+        mutateTaskState { taskStateMap += task to state }
         syncServiceAfterEnqueue(task)
     }
 
@@ -425,11 +430,14 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
      * @return true if the task was removed
      */
     override fun remove(task: Task): Boolean {
-        if (taskStateMap.contains(task)) {
-            taskStateMap.remove(task)
-            return true
+        return mutateTaskState {
+            if (taskStateMap.contains(task)) {
+                taskStateMap.remove(task)
+                true
+            } else {
+                false
+            }
         }
-        return false
     }
 
     override fun cancel(task: Task): Boolean = task.cancelImpl()
@@ -477,30 +485,38 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
         set(value) {
             // Only write back if the task is still in the map — avoids writing a ghost
             // state after the task has been removed by the user.
-            if (taskStateMap.containsKey(this)) {
-                taskStateMap[this] = value
+            mutateTaskState {
+                if (taskStateMap.containsKey(this)) {
+                    taskStateMap[this] = value
+                }
             }
         }
 
     private var Task.downloadState: DownloadState
         get() = stateOrNull?.downloadState ?: DownloadState.Canceled(Task.RestartableAction.Download)
         set(value) {
-            val prevState = stateOrNull ?: return  // task was removed — silently ignore
-            taskStateMap[this] = prevState.copy(downloadState = value)
+            mutateTaskState {
+                val prevState = taskStateMap[this] ?: return@mutateTaskState
+                taskStateMap[this] = prevState.copy(downloadState = value)
+            }
         }
 
     private var Task.info: VideoInfo?
         get() = stateOrNull?.videoInfo
         set(value) {
-            val prevState = stateOrNull ?: return
-            taskStateMap[this] = prevState.copy(videoInfo = value)
+            mutateTaskState {
+                val prevState = taskStateMap[this] ?: return@mutateTaskState
+                taskStateMap[this] = prevState.copy(videoInfo = value)
+            }
         }
 
     private var Task.viewState: Task.ViewState
         get() = stateOrNull?.viewState ?: Task.ViewState(url = url, title = url)
         set(value) {
-            val prevState = stateOrNull ?: return
-            taskStateMap[this] = prevState.copy(viewState = value)
+            mutateTaskState {
+                val prevState = taskStateMap[this] ?: return@mutateTaskState
+                taskStateMap[this] = prevState.copy(viewState = value)
+            }
         }
 
     private val Task.notificationId: Int

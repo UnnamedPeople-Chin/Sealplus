@@ -111,6 +111,7 @@ const val MERGE_OUTPUT_MKV = "merge_to_mkv"
 const val USE_CUSTOM_AUDIO_PRESET = "custom_audio_preset"
 
 const val MERGE_MULTI_AUDIO_STREAM = "multi_audio_stream"
+const val PREFER_ORIGINAL_AUDIO = "prefer_original_audio"
 
 const val DOWNLOAD_TYPE_INITIALIZATION = "download_type_init"
 private const val DOWNLOAD_TYPE = "download_type"
@@ -268,6 +269,7 @@ private val BooleanPreferenceDefaults =
         NOTIFICATION to true,
         EMBED_METADATA to true,
         USE_CUSTOM_AUDIO_PRESET to false,
+        PREFER_ORIGINAL_AUDIO to true,
         AUTO_UPDATE to true,
         NOTIFICATION_SOUND to true,
         NOTIFICATION_VIBRATE to true,

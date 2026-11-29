@@ -82,21 +82,98 @@ object FileUtil {
         }
     }
 
+    private fun resolveMimeType(uri: Uri?, path: String?): String {
+        val resolverType =
+            uri?.let { runCatching { context.contentResolver.getType(it) }.getOrNull() }
+        if (!resolverType.isNullOrBlank()) return resolverType
+        val ext = path?.substringBefore('?')?.substringBefore('#')?.let { File(it).extension.lowercase() }
+        val mapType =
+            ext?.takeIf { it.isNotEmpty() }?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+        return mapType ?: "*/*"
+    }
+
+    internal fun sanitizeFileName(name: String): String {
+        val cleaned =
+            name.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
+                .trimEnd('.', ' ')
+        return cleaned.ifBlank { "download" }
+    }
+
+    internal fun containsArchiveEntry(
+        archiveFile: File,
+        extractorKey: String?,
+        extractor: String?,
+        videoId: String?,
+    ): Boolean {
+        val safeId = videoId?.trim().orEmpty()
+        if (safeId.isEmpty() || !archiveFile.exists()) return false
+        val candidates =
+            listOfNotNull(
+                extractorKey?.trim()?.takeIf { it.isNotEmpty() },
+                extractor?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        return runCatching {
+            archiveFile.bufferedReader().useLines { lines ->
+                lines.any { raw ->
+                    val parts = raw.trim().split(Regex("\\s+"), limit = 2)
+                    parts.size == 2 &&
+                        parts[1] == safeId &&
+                        (candidates.isEmpty() || candidates.any { it.equals(parts[0], ignoreCase = true) })
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    internal fun removeEntryFromArchiveFile(
+        archiveFile: File,
+        extractor: String?,
+        videoId: String?,
+    ): Boolean {
+        val safeId = videoId?.trim().orEmpty()
+        if (safeId.isEmpty() || !archiveFile.exists()) return false
+        val safeExtractor = extractor?.trim().orEmpty()
+        return runCatching {
+            val lines = archiveFile.readLines()
+            val kept =
+                lines.filterNot { raw ->
+                    val parts = raw.trim().split(Regex("\\s+"), limit = 2)
+                    parts.size == 2 &&
+                        parts[1] == safeId &&
+                        (safeExtractor.isEmpty() || parts[0].equals(safeExtractor, ignoreCase = true))
+                }
+            if (kept.size != lines.size) {
+                archiveFile.writeText(
+                    if (kept.isEmpty()) "" else kept.joinToString("\n", postfix = "\n")
+                )
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     fun createIntentForOpeningFile(path: String?): Intent? =
-        createIntentForFile(path)?.let {
-            it.apply {
-                action = (Intent.ACTION_VIEW)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        createIntentForFile(path)?.let { intent ->
+            val uri = intent.data
+            intent.apply {
+                action = Intent.ACTION_VIEW
+                setDataAndType(uri, resolveMimeType(uri, path))
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         }
 
     fun createIntentForSharingFile(path: String?): Intent? =
-        createIntentForFile(path)?.apply {
-            action = Intent.ACTION_SEND
-            putExtra(Intent.EXTRA_STREAM, data)
-            val mimeType = data?.let { context.contentResolver.getType(it) } ?: "media/*"
-            setDataAndType(this.data, mimeType)
-            clipData = ClipData(null, arrayOf(mimeType), ClipData.Item(data))
+        createIntentForFile(path)?.let { intent ->
+            val uri = intent.data ?: return null
+            val mimeType = resolveMimeType(uri, path)
+            intent.apply {
+                action = Intent.ACTION_SEND
+                // ACTION_SEND targets (WhatsApp/Telegram) reject intents when data URI is also set.
+                setDataAndType(null, mimeType)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(null, uri)
+                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            }
         }
 
     fun Context.getFileProvider() = "$packageName.provider"
@@ -121,10 +198,30 @@ object FileUtil {
         }
 
     @CheckResult
-    fun scanFileToMediaLibraryPostDownload(title: String, downloadDir: String): List<String> =
-        File(downloadDir)
+    fun scanFileToMediaLibraryPostDownload(
+        title: String,
+        downloadDir: String,
+        videoId: String = "",
+    ): List<String> {
+        val titleStem = File(title).nameWithoutExtension.ifEmpty { title }
+        val safeStem = sanitizeFileName(titleStem)
+        val truncatedId =
+            videoId.toByteArray(Charsets.UTF_8).let { bytes ->
+                if (bytes.size <= 32) videoId
+                else String(bytes, 0, 32, Charsets.UTF_8).trimEnd('\uFFFD')
+            }
+        return File(downloadDir)
             .walkTopDown()
-            .filter { it.isFile && it.absolutePath.contains(title) }
+            .filter {
+                it.isFile &&
+                    !shouldDeleteTempFile(it.name) &&
+                    (it.absolutePath.contains(title) ||
+                        (titleStem.isNotEmpty() &&
+                            (it.nameWithoutExtension.contains(titleStem, ignoreCase = true) ||
+                                sanitizeFileName(it.nameWithoutExtension)
+                                    .contains(safeStem, ignoreCase = true))) ||
+                        (truncatedId.isNotEmpty() && it.name.contains("[$truncatedId]")))
+            }
             .map { it.absolutePath }
             .toMutableList()
             .apply {
@@ -133,6 +230,7 @@ object FileUtil {
                     it.contains(Regex(THUMBNAIL_REGEX)) || it.contains(Regex(SUBTITLE_REGEX))
                 }
             }
+    }
 
     fun scanDownloadDirectoryToMediaLibrary(downloadDir: String) =
         File(downloadDir)
@@ -165,7 +263,7 @@ object FileUtil {
                             context.contentResolver,
                             destDir,
                             mimeType,
-                            it.name,
+                            sanitizeFileName(it.name),
                         ) ?: return@forEach
 
                     val inputStream = it.inputStream()

@@ -121,6 +121,7 @@ import com.junkfood.seal.util.FORMAT_MP4_ONLY
 import com.junkfood.seal.util.Format
 import com.junkfood.seal.util.FormatValidator
 import com.junkfood.seal.util.MERGE_MULTI_AUDIO_STREAM
+import com.junkfood.seal.util.PREFER_ORIGINAL_AUDIO
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateBoolean
@@ -436,6 +437,7 @@ private fun FormatPageImpl(
     onDownloadPressed: (FormatConfig) -> Unit = { _ -> },
 ) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val preferOriginalAudio = remember { PREFER_ORIGINAL_AUDIO.getBoolean() }
     
     // State for format validation
     var isValidatingFormats by remember { mutableStateOf(true) }
@@ -481,8 +483,15 @@ private fun FormatPageImpl(
             validatedAudioOnlyFormats =
                 FormatValidator.filterValidFormats(rawAudioOnlyFormats, checkUrlAccessibility = false)
                     .sortedWith(
-                        compareByDescending<Format> { getAudioQualityScore(it) }
-                            .thenByDescending { it.fileSizeApprox ?: it.fileSize ?: 0.0 }
+                        if (preferOriginalAudio) {
+                            compareByDescending<Format> { (it.languagePreference ?: -1) >= 10 }
+                                .thenByDescending { it.languagePreference ?: Int.MIN_VALUE }
+                                .thenByDescending { getAudioQualityScore(it) }
+                                .thenByDescending { it.fileSizeApprox ?: it.fileSize ?: 0.0 }
+                        } else {
+                            compareByDescending<Format> { getAudioQualityScore(it) }
+                                .thenByDescending { it.fileSizeApprox ?: it.fileSize ?: 0.0 }
+                        }
                     )
             validatedVideoAudioFormats = FormatValidator.filterValidFormats(rawVideoAudioFormats, checkUrlAccessibility = false)
 
@@ -732,14 +741,15 @@ private fun FormatPageImpl(
                         
                         if (isMergedFormat && bestAudioFormat != null) {
                             // This is a merged format - add original video-only + best audio
+                            // unless the user already selected specific audio track(s) above.
                             val originalVideoFormat = videoOnlyFormats.find { 
                                 it.formatId == selectedFormat.formatId 
                             }
                             if (originalVideoFormat != null) {
-                                // Add original video-only format
                                 add(originalVideoFormat)
-                                // Add best audio format for merging
-                                add(bestAudioFormat)
+                                if (selectedAudioOnlyFormats.isEmpty()) {
+                                    add(bestAudioFormat)
+                                }
                             }
                         } else {
                             // This is an original combined format, add as-is

@@ -48,7 +48,7 @@ class QuickDownloadActivity : ComponentActivity() {
 
         return when (intent.action) {
             Intent.ACTION_VIEW -> {
-                intent.dataString
+                intent.dataString?.let { matchUrlFromSharedText(it) }
             }
 
             Intent.ACTION_SEND -> {
