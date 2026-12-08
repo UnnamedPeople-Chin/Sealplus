@@ -5,6 +5,13 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-08
+
+### ✨ New Features
+- **Full TikTok Photo / Slideshow Support** ([Seal #2331](https://github.com/JunkFood02/Seal/issues/2331), [#2624](https://github.com/JunkFood02/Seal/issues/2624)): Resolve TikTok `/photo/` links and shortlinks (`vt.tiktok.com`, `vm.tiktok.com`, `tiktok.com/t/...`) without hitting `yt-dlp` `Unsupported URL` errors.
+- **Interactive Photo Picker & Lightbox**: Browse multi-slide TikTok posts in a Material 3 grid, toggle individual slides or **Select all**, swipe full-resolution slides in a lightbox preview, and optionally include the background **MP3 audio** track.
+- **Queue & Batch Fallback**: Queued TikTok photo tasks (such as Batch URL Import or retries) automatically save all slides to `Downloads/SealPlus/Photos` (with gallery media scan and Downloads History integration), while standard video shortlinks transparently continue to `yt-dlp`.
+
 ## [3.3.0] - 2026-11-29
 
 ### 🛡️ Security & Stability

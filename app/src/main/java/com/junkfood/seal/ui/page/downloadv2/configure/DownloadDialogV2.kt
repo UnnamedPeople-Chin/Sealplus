@@ -342,6 +342,7 @@ private fun ErrorPage(modifier: Modifier = Modifier, state: Error, onActionPost:
             when (this) {
                 is Action.FetchFormats -> url
                 is Action.FetchPlaylist -> url
+                is Action.FetchTikTokPhotos -> url
                 else -> {
                     // Gracefully handle any non-fetch action that ends up in Error state —
                     // show an empty URL rather than crashing. Log for diagnostics.

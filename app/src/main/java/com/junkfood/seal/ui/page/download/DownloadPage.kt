@@ -111,6 +111,7 @@ import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialog
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Action
 import com.junkfood.seal.ui.page.downloadv2.configure.FormatPage
+import com.junkfood.seal.ui.page.downloadv2.configure.TikTokPhotoSelectionPage
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.util.CONFIGURE
@@ -324,6 +325,11 @@ fun DownloadPage(
         when (selectionState) {
             is DownloadDialogViewModel.SelectionState.FormatSelection ->
                 FormatPage(
+                    state = selectionState,
+                    onDismissRequest = { dialogViewModel.postAction(Action.Reset) },
+                )
+            is DownloadDialogViewModel.SelectionState.PhotoSelection ->
+                TikTokPhotoSelectionPage(
                     state = selectionState,
                     onDismissRequest = { dialogViewModel.postAction(Action.Reset) },
                 )

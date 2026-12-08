@@ -442,4 +442,25 @@
     <string name="saved_urls">Tautan tersimpan</string>
     <string name="add_new_url">Tambahkan tautan baru</string>
     <string name="add_to">Tambahkan ke %1$s</string>
+
+    <!-- TikTok Photo / Slideshow downloader strings -->
+    <string name="tiktok_photos_title">Foto TikTok</string>
+    <string name="tiktok_photos_selected_count">%1$d / %2$d dipilih</string>
+    <string name="tiktok_photo_count">%1$d foto</string>
+    <string name="tiktok_photo_count_single">1 foto</string>
+    <string name="tiktok_include_audio">Sertakan audio (MP3)</string>
+    <string name="tiktok_save_photos">Simpan %1$d foto</string>
+    <string name="tiktok_save_photo_single">Simpan 1 foto</string>
+    <string name="tiktok_save_photos_and_audio">Simpan %1$d foto + audio</string>
+    <string name="tiktok_save_photo_single_and_audio">Simpan 1 foto + audio</string>
+    <string name="tiktok_save_audio_only">Simpan audio</string>
+    <string name="tiktok_saving_photos">Menyimpan %1$d berkas…</string>
+    <string name="tiktok_photos_saved">%1$d berkas disimpan ke Galeri</string>
+    <string name="tiktok_photos_failed">Gagal menyimpan foto TikTok</string>
+    <string name="tiktok_preview_photo">Pratinjau foto %1$d</string>
+    <string name="tiktok_photo_load_failed">Gagal memuat foto</string>
+    <string name="tiktok_photo_progress">Menyimpan %1$d / %2$d…</string>
+    <string name="tiktok_photo_slide_label">Foto %1$d dari %2$d</string>
+    <string name="tiktok_photo_selected">Dipilih</string>
+    <string name="tiktok_photo_select">Pilih</string>
 </resources>

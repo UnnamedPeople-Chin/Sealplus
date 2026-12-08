@@ -277,6 +277,13 @@ object DownloadUtil {
     private val SHORTLINK_HOSTS =
         setOf("pin.it", "api.pinterest.com", "vt.tiktok.com", "vm.tiktok.com", "t.co")
 
+    private val TIKTOK_SHORTLINK_PATH_HOSTS =
+        setOf("tiktok.com", "www.tiktok.com", "m.tiktok.com")
+
+    private fun isShortlinkUri(host: String, path: String?): Boolean =
+        host in SHORTLINK_HOSTS ||
+            (host in TIKTOK_SHORTLINK_PATH_HOSTS && path?.startsWith("/t/") == true)
+
     private val PINTEREST_HOST_REGEX =
         Regex("""^(?:[a-z0-9-]+\.)*pinterest\.[a-z.]+$""", RegexOption.IGNORE_CASE)
 
@@ -371,7 +378,7 @@ object DownloadUtil {
 
             val uri = runCatching { URI(current) }.getOrNull() ?: return current
             val host = uri.host?.lowercase(Locale.ROOT) ?: return current
-            if (host !in SHORTLINK_HOSTS) return current
+            if (!isShortlinkUri(host, uri.path)) return current
 
             val nextLocation =
                 runCatching {

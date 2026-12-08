@@ -11,6 +11,8 @@ import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PlaylistResult
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
 import com.junkfood.seal.util.PreferenceUtil
+import com.junkfood.seal.util.TikTokPhotoPost
+import com.junkfood.seal.util.TikTokPhotoUtil
 import com.junkfood.seal.util.VideoInfo
 import com.junkfood.seal.util.makeToast
 import com.yausername.youtubedl_android.YoutubeDL
@@ -33,6 +35,11 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         data class PlaylistSelection(val result: PlaylistResult) : SelectionState
 
         data class FormatSelection(val info: VideoInfo) : SelectionState
+
+        data class PhotoSelection(
+            val post: TikTokPhotoPost,
+            val preferences: DownloadUtil.DownloadPreferences,
+        ) : SelectionState
     }
 
     sealed interface SheetState {
@@ -82,6 +89,12 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
             val preferences: DownloadUtil.DownloadPreferences,
         ) : Action
 
+        data class FetchTikTokPhotos(
+            val url: String,
+            val preferences: DownloadUtil.DownloadPreferences,
+            val fallbackAction: Action? = null,
+        ) : Action
+
         data object Cancel : Action
     }
 
@@ -103,7 +116,23 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
      * with the saved preferences.
      */
     fun startDownload(urlList: List<String>) {
-        if (CONFIGURE.getBoolean()) {
+        val singleUrl = urlList.singleOrNull()
+        val configureBeforeDownload = CONFIGURE.getBoolean()
+        if (singleUrl != null && TikTokPhotoUtil.isTikTokPhotoOrShortlink(singleUrl)) {
+            val prefs = DownloadUtil.DownloadPreferences.createFromPreferences()
+            val fallback =
+                if (configureBeforeDownload) Action.ShowSheet(urlList)
+                else Action.DownloadWithPreset(urlList = urlList, preferences = prefs)
+            postAction(
+                Action.FetchTikTokPhotos(
+                    url = singleUrl,
+                    preferences = prefs,
+                    fallbackAction = fallback,
+                )
+            )
+            return
+        }
+        if (configureBeforeDownload) {
             postAction(Action.ShowSheet(urlList))
         } else {
             postAction(
@@ -134,6 +163,7 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
                 is Action.FetchPlaylist -> fetchPlaylist(this)
                 is Action.DownloadWithPreset -> downloadWithPreset(urlList, preferences)
                 is Action.RunCommand -> runCommand(url, template, preferences)
+                is Action.FetchTikTokPhotos -> fetchTikTokPhotos(this)
                 Action.HideSheet -> hideDialog()
                 is Action.ShowSheet -> showDialog(this)
                 Action.Cancel -> cancel()
@@ -149,10 +179,41 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
             App.context.makeToast(message)
             return
         }
+        val singleUrl = action.urlList.singleOrNull()
+        if (singleUrl != null && TikTokPhotoUtil.isTikTokPhotoOrShortlink(singleUrl)) {
+            postAction(
+                Action.FetchTikTokPhotos(
+                    url = singleUrl,
+                    preferences = DownloadUtil.DownloadPreferences.createFromPreferences(),
+                    fallbackAction = action,
+                )
+            )
+            return
+        }
         mSheetStateFlow.update { SheetState.Configure(action.urlList) }
     }
 
     private fun fetchPlaylist(action: Action.FetchPlaylist) {
+        // Check network availability before fetching
+        if (!PreferenceUtil.isNetworkAvailableForDownload()) {
+            val message = PreferenceUtil.getNetworkErrorMessage()
+            App.context.makeToast(message)
+            return
+        }
+        if (TikTokPhotoUtil.isTikTokPhotoOrShortlink(action.url)) {
+            postAction(
+                Action.FetchTikTokPhotos(
+                    url = action.url,
+                    preferences = action.preferences,
+                    fallbackAction = action,
+                )
+            )
+            return
+        }
+        fetchPlaylistInternal(action)
+    }
+
+    private fun fetchPlaylistInternal(action: Action.FetchPlaylist) {
         val (url, preferences) = action
 
         // Check network availability before fetching
@@ -216,6 +277,26 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
     }
 
     private fun fetchFormat(action: Action.FetchFormats) {
+        // Check network availability before fetching
+        if (!PreferenceUtil.isNetworkAvailableForDownload()) {
+            val message = PreferenceUtil.getNetworkErrorMessage()
+            App.context.makeToast(message)
+            return
+        }
+        if (TikTokPhotoUtil.isTikTokPhotoOrShortlink(action.url)) {
+            postAction(
+                Action.FetchTikTokPhotos(
+                    url = action.url,
+                    preferences = action.preferences,
+                    fallbackAction = action,
+                )
+            )
+            return
+        }
+        fetchFormatInternal(action)
+    }
+
+    private fun fetchFormatInternal(action: Action.FetchFormats) {
         val (url, audioOnly, preferences) = action
 
         // Check network availability before fetching
@@ -243,6 +324,7 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
                 result
                     .onSuccess { info ->
                         withContext(Dispatchers.Main) {
+                            mSheetStateFlow.update { SheetState.InputUrl }
                             mSelectionStateFlow.update {
                                 SelectionState.FormatSelection(info = info)
                             }
@@ -259,6 +341,102 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
         mSheetStateFlow.update { SheetState.Loading(taskKey = "FetchFormat_$url", job = job) }
     }
 
+    private fun fetchTikTokPhotos(action: Action.FetchTikTokPhotos) {
+        if (!PreferenceUtil.isNetworkAvailableForDownload()) {
+            val message = PreferenceUtil.getNetworkErrorMessage()
+            App.context.makeToast(message)
+            return
+        }
+
+        cancel()
+
+        val job =
+            viewModelScope.launch(Dispatchers.IO) {
+                val (resolvedUrl, canonicalPhotoUrl) =
+                    try {
+                        TikTokPhotoUtil.resolveTikTokUrl(action.url)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (th: Throwable) {
+                        withContext(Dispatchers.Main) {
+                            mSheetStateFlow.update { SheetState.Error(action = action, throwable = th) }
+                        }
+                        return@launch
+                    }
+
+                if (canonicalPhotoUrl != null) {
+                    val result =
+                        try {
+                            TikTokPhotoUtil.fetchPhotoPost(canonicalPhotoUrl)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (th: Throwable) {
+                            Result.failure(th)
+                        }
+                    result
+                        .onSuccess { post ->
+                            withContext(Dispatchers.Main) {
+                                mSheetStateFlow.update { SheetState.InputUrl }
+                                mSelectionStateFlow.update {
+                                    SelectionState.PhotoSelection(
+                                        post = post,
+                                        preferences = action.preferences,
+                                    )
+                                }
+                                hideDialog()
+                            }
+                        }
+                        .onFailure { th ->
+                            withContext(Dispatchers.Main) {
+                                mSheetStateFlow.update {
+                                    SheetState.Error(action = action, throwable = th)
+                                }
+                            }
+                        }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        mSheetStateFlow.update { SheetState.InputUrl }
+                        when (val fallback = action.fallbackAction) {
+                            is Action.DownloadWithPreset -> {
+                                enqueueDirect(listOf(resolvedUrl), fallback.preferences)
+                            }
+
+                            is Action.FetchFormats -> {
+                                fetchFormatInternal(fallback.copy(url = resolvedUrl))
+                            }
+
+                            is Action.FetchPlaylist -> {
+                                fetchPlaylistInternal(fallback.copy(url = resolvedUrl))
+                            }
+
+                            null,
+                            is Action.ShowSheet,
+                            is Action.ProceedWithURLs -> {
+                                mSheetStateFlow.update { SheetState.Configure(listOf(resolvedUrl)) }
+                            }
+
+                            else -> {
+                                mSheetStateFlow.update { SheetState.Configure(listOf(resolvedUrl)) }
+                            }
+                        }
+                    }
+                }
+            }
+
+        mSheetStateFlow.update {
+            SheetState.Loading(taskKey = "FetchTikTokPhotos_${action.url}", job = job)
+        }
+        mSheetValueFlow.update { SheetValue.Expanded }
+    }
+
+    private fun enqueueDirect(
+        urlList: List<String>,
+        preferences: DownloadUtil.DownloadPreferences,
+    ) {
+        urlList.forEach { downloader.enqueue(Task(url = it, preferences = preferences)) }
+        hideDialog()
+    }
+
     private fun downloadWithPreset(
         urlList: List<String>,
         preferences: DownloadUtil.DownloadPreferences,
@@ -269,9 +447,19 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
             App.context.makeToast(message)
             return
         }
-        
-        urlList.forEach { downloader.enqueue(Task(url = it, preferences = preferences)) }
-        hideDialog()
+        val singleUrl = urlList.singleOrNull()
+        if (singleUrl != null && TikTokPhotoUtil.isTikTokPhotoOrShortlink(singleUrl)) {
+            postAction(
+                Action.FetchTikTokPhotos(
+                    url = singleUrl,
+                    preferences = preferences,
+                    fallbackAction =
+                        Action.DownloadWithPreset(urlList = urlList, preferences = preferences),
+                )
+            )
+            return
+        }
+        enqueueDirect(urlList, preferences)
     }
 
     private fun runCommand(
@@ -308,6 +496,17 @@ class DownloadDialogViewModel(private val downloader: DownloaderV2) : ViewModel(
 
     private fun showDialog(action: Action.ShowSheet) {
         val urlList = action.urlList
+        val singleUrl = urlList?.singleOrNull()
+        if (singleUrl != null && TikTokPhotoUtil.isTikTokPhotoOrShortlink(singleUrl)) {
+            postAction(
+                Action.FetchTikTokPhotos(
+                    url = singleUrl,
+                    preferences = DownloadUtil.DownloadPreferences.createFromPreferences(),
+                    fallbackAction = action,
+                )
+            )
+            return
+        }
         cancel()
         if (!urlList.isNullOrEmpty()) {
             mSheetStateFlow.update { SheetState.Configure(urlList) }

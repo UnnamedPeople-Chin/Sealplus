@@ -770,5 +770,26 @@
     <string name="pinned_badge">Pinned</string>
     <string name="no_comments_available">No comments to show</string>
     <string name="more_comments_export_hint">+%1$d more comments — export to view all</string>
+
+    <!-- TikTok Photo / Slideshow downloader strings -->
+    <string name="tiktok_photos_title">TikTok Photos</string>
+    <string name="tiktok_photos_selected_count">%1$d / %2$d selected</string>
+    <string name="tiktok_photo_count">%1$d photos</string>
+    <string name="tiktok_photo_count_single">1 photo</string>
+    <string name="tiktok_include_audio">Include audio (MP3)</string>
+    <string name="tiktok_save_photos">Save %1$d photos</string>
+    <string name="tiktok_save_photo_single">Save 1 photo</string>
+    <string name="tiktok_save_photos_and_audio">Save %1$d photos + audio</string>
+    <string name="tiktok_save_photo_single_and_audio">Save 1 photo + audio</string>
+    <string name="tiktok_save_audio_only">Save audio</string>
+    <string name="tiktok_saving_photos">Saving %1$d item(s)…</string>
+    <string name="tiktok_photos_saved">Saved %1$d item(s) to Gallery</string>
+    <string name="tiktok_photos_failed">Could not save TikTok photos</string>
+    <string name="tiktok_preview_photo">Preview photo %1$d</string>
+    <string name="tiktok_photo_load_failed">Couldn\'t load photo</string>
+    <string name="tiktok_photo_progress">Saving %1$d / %2$d…</string>
+    <string name="tiktok_photo_slide_label">Photo %1$d of %2$d</string>
+    <string name="tiktok_photo_selected">Selected</string>
+    <string name="tiktok_photo_select">Select</string>
 </resources>
 

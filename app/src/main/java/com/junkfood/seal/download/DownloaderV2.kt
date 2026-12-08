@@ -32,9 +32,11 @@ import com.junkfood.seal.util.MAX_CONCURRENT_DOWNLOADS
 import com.junkfood.seal.util.NotificationUtil
 import com.junkfood.seal.util.PreferenceUtil
 import com.junkfood.seal.util.PreferenceUtil.getInt
+import com.junkfood.seal.util.TikTokPhotoUtil
 import com.junkfood.seal.util.VideoInfo
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlin.collections.set
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -671,6 +673,140 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
         }
     }
 
+    private suspend fun Task.handleQueuedTikTokPhotoTask(canonicalPhotoUrl: String) {
+        val photoResult =
+            try {
+                TikTokPhotoUtil.fetchPhotoPost(canonicalPhotoUrl)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (th: Throwable) {
+                Result.failure(th)
+            }
+
+        val post =
+            photoResult.getOrElse { throwable ->
+                retryCountMap.remove(id)
+                downloadState = Error(throwable = throwable, action = FetchInfo)
+                NotificationUtil.notifyError(
+                    title = viewState.title,
+                    textId = R.string.fetch_info_error_msg,
+                    notificationId = notificationId,
+                    report = throwable.message ?: "Unknown error",
+                )
+                return
+            }
+
+        retryCountMap.remove(id)
+        val titleDisplay =
+            post.title.ifBlank {
+                post.author.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "TikTok Photos"
+            }
+        viewState =
+            viewState.copy(
+                url = post.canonicalUrl,
+                title = titleDisplay,
+                uploader = post.author,
+                extractorKey = "TikTok Photo",
+                thumbnailUrl = post.images.firstOrNull().orEmpty(),
+            )
+
+        val totalItems =
+            post.images.size +
+                if (preferences.extractAudio && !post.musicUrl.isNullOrBlank()) 1 else 0
+        val runningJob = coroutineContext[Job] ?: Job()
+        downloadState =
+            Running(
+                job = runningJob,
+                taskId = id,
+                progress = 0f,
+                progressText = appContext.getString(R.string.tiktok_photo_progress, 0, totalItems),
+            )
+
+        var lastUiUpdateAtMs = 0L
+        var lastNotifiedAtMs = 0L
+        var lastNotifiedProgress = -1
+
+        val mediaResult =
+            try {
+                TikTokPhotoUtil.downloadSelectedMedia(
+                    post = post,
+                    selectedSlideIndices = post.images.indices.toList(),
+                    includeAudio = preferences.extractAudio,
+                ) { completed, total ->
+                    val fraction = if (total > 0) completed.toFloat() / total else 1f
+                    val progressInt = (fraction * 100f).toInt()
+                    val progressText =
+                        appContext.getString(R.string.tiktok_photo_progress, completed, total)
+                    val now = System.currentTimeMillis()
+                    when (val preState = downloadState) {
+                        is Running -> {
+                            if (
+                                completed == total ||
+                                    now - lastUiUpdateAtMs >= PROGRESS_UI_UPDATE_THROTTLE_MS
+                            ) {
+                                lastUiUpdateAtMs = now
+                                downloadState =
+                                    preState.copy(progress = fraction, progressText = progressText)
+                            }
+                            if (
+                                progressInt != lastNotifiedProgress &&
+                                    (completed == total ||
+                                        now - lastNotifiedAtMs >= PROGRESS_NOTIFICATION_THROTTLE_MS)
+                            ) {
+                                lastNotifiedAtMs = now
+                                lastNotifiedProgress = progressInt
+                                NotificationUtil.notifyProgress(
+                                    notificationId = notificationId,
+                                    progress = progressInt,
+                                    text = progressText,
+                                    title = viewState.title,
+                                    taskId = id,
+                                )
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (th: Throwable) {
+                Result.failure(th)
+            }
+
+        mediaResult
+            .onSuccess { pathList ->
+                retryCountMap.remove(id)
+                downloadState = Completed(pathList.firstOrNull())
+                val savedText = appContext.getString(R.string.tiktok_photos_saved, pathList.size)
+                FileUtil.createIntentForOpeningFile(pathList.firstOrNull()).run {
+                    NotificationUtil.finishNotification(
+                        notificationId,
+                        title = viewState.title,
+                        text = savedText,
+                        intent =
+                            if (this != null)
+                                PendingIntent.getActivity(
+                                    appContext,
+                                    0,
+                                    this,
+                                    PendingIntent.FLAG_IMMUTABLE,
+                                )
+                            else null,
+                    )
+                }
+            }
+            .onFailure { th ->
+                retryCountMap.remove(id)
+                downloadState = Error(throwable = th, action = FetchInfo)
+                NotificationUtil.notifyError(
+                    title = viewState.title,
+                    textId = R.string.tiktok_photos_failed,
+                    notificationId = notificationId,
+                    report = th.message ?: "Unknown error",
+                )
+            }
+    }
+
     private fun Task.fetchInfo() {
         if (downloadState != Idle) return
         val task = this
@@ -678,11 +814,22 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
         val playlistIndex = if (taskInfo is TypeInfo.Playlist) taskInfo.index else null
         scope
             .launch(Dispatchers.Default) {
+                val targetUrl =
+                    if (playlistIndex == null && TikTokPhotoUtil.isTikTokPhotoOrShortlink(url)) {
+                        val (resolvedUrl, canonicalPhotoUrl) = TikTokPhotoUtil.resolveTikTokUrl(url)
+                        if (canonicalPhotoUrl != null) {
+                            handleQueuedTikTokPhotoTask(canonicalPhotoUrl)
+                            return@launch
+                        }
+                        resolvedUrl
+                    } else {
+                        url
+                    }
                 val result =
                     try {
                         App.awaitLibrariesInitialized()
                         DownloadUtil.fetchVideoInfoFromUrl(
-                            url = url,
+                            url = targetUrl,
                             playlistIndex = playlistIndex,
                             preferences = preferences,
                             taskKey = id,

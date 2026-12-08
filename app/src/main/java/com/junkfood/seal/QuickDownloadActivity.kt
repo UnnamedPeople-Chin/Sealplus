@@ -26,11 +26,13 @@ import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Ac
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.SelectionState
 import com.junkfood.seal.ui.page.downloadv2.configure.FormatPage
 import com.junkfood.seal.ui.page.downloadv2.configure.PlaylistSelectionPage
+import com.junkfood.seal.ui.page.downloadv2.configure.TikTokPhotoSelectionPage
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.util.CONFIGURE
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PreferenceUtil
 import com.junkfood.seal.util.PreferenceUtil.getBoolean
+import com.junkfood.seal.util.TikTokPhotoUtil
 import com.junkfood.seal.util.matchUrlFromSharedText
 import com.junkfood.seal.util.setLanguage
 import androidx.lifecycle.lifecycleScope
@@ -88,13 +90,15 @@ class QuickDownloadActivity : ComponentActivity() {
         val viewModel: DownloadDialogViewModel = getViewModel()
 
         if (!CONFIGURE.getBoolean()) {
-            // "Configure before download" is off: enqueue with saved preferences and close.
             viewModel.startDownload(listOf(sharedUrlCached))
-            finish()
-            return
+            if (!TikTokPhotoUtil.isTikTokPhotoOrShortlink(sharedUrlCached)) {
+                // "Configure before download" is off: enqueue with saved preferences and close.
+                finish()
+                return
+            }
+        } else {
+            viewModel.postAction(Action.ShowSheet(listOf(sharedUrlCached)))
         }
-
-        viewModel.postAction(Action.ShowSheet(listOf(sharedUrlCached)))
 
         setContent {
             SettingsProvider(calculateWindowSizeClass(this).widthSizeClass) {
@@ -164,6 +168,16 @@ class QuickDownloadActivity : ComponentActivity() {
                                 },
                             )
                         }
+
+                        is SelectionState.PhotoSelection -> {
+                            TikTokPhotoSelectionPage(
+                                state = selectionState,
+                                onDismissRequest = {
+                                    viewModel.postAction(Action.Reset)
+                                    this.finish()
+                                },
+                            )
+                        }
                     }
 
                     // Themed toast overlay for QuickDownloadActivity
@@ -183,7 +197,9 @@ class QuickDownloadActivity : ComponentActivity() {
         viewModel.postAction(Action.Reset)
         if (!CONFIGURE.getBoolean()) {
             viewModel.startDownload(listOf(url))
-            finish()
+            if (!TikTokPhotoUtil.isTikTokPhotoOrShortlink(url)) {
+                finish()
+            }
         } else {
             viewModel.postAction(Action.ShowSheet(listOf(url)))
         }
