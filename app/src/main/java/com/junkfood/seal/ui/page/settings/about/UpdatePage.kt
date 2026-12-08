@@ -2,14 +2,18 @@ package com.junkfood.seal.ui.page.settings.about
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -18,6 +22,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -57,7 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun UpdatePage(onNavigateBack: () -> Unit) {
     val scrollBehavior =
@@ -72,6 +77,7 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
 
     var release by remember { mutableStateOf(UpdateUtil.Release()) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var isUpdateAvailable by remember { mutableStateOf(true) }
     var showUnavailableDialog by remember { mutableStateOf(App.isFDroidBuild()) }
 
     Scaffold(
@@ -125,43 +131,87 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
                     }
                 }
                 item {
-                    var isLoading by remember { mutableStateOf(false) }
-                    Row(
-                        horizontalArrangement = Arrangement.End,
-                        modifier = Modifier.fillMaxWidth(),
+                    var isCheckingUpdate by remember { mutableStateOf(false) }
+                    var isLoadingNotes by remember { mutableStateOf(false) }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 24.dp)
+                                .padding(top = 6.dp, bottom = 12.dp),
                     ) {
+                        OutlinedButton(
+                            enabled = !isCheckingUpdate && !isLoadingNotes,
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                            onClick = {
+                                scope.launch {
+                                    isLoadingNotes = true
+                                    runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                UpdateUtil.getLatestRelease()
+                                            }
+                                        }
+                                        .onSuccess { latest ->
+                                            release = latest
+                                            isUpdateAvailable =
+                                                UpdateUtil.isUpdateAvailable(latest, context)
+                                            showUpdateDialog = true
+                                        }
+                                        .onFailure {
+                                            it.printStackTrace()
+                                            context.makeToast(R.string.app_update_failed)
+                                        }
+                                    isLoadingNotes = false
+                                }
+                            },
+                        ) {
+                            if (isLoadingNotes) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.5.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = stringResource(id = R.string.release_notes))
+                        }
+
                         ProgressIndicatorButton(
-                            modifier =
-                                Modifier.padding(horizontal = 24.dp)
-                                    .padding(top = 6.dp)
-                                    .padding(bottom = 12.dp),
                             text = stringResource(id = R.string.check_for_updates),
                             icon = Icons.Outlined.Update,
-                            isLoading = isLoading,
+                            isLoading = isCheckingUpdate,
+                            enabled = !isCheckingUpdate && !isLoadingNotes,
                         ) {
-                            if (!isLoading)
+                            if (!isCheckingUpdate) {
                                 scope.launch {
+                                    isCheckingUpdate = true
                                     runCatching {
-                                            isLoading = true
                                             withContext(Dispatchers.IO) {
                                                 UpdateUtil.checkForUpdate()?.let {
                                                     release = it
+                                                    isUpdateAvailable = true
                                                     showUpdateDialog = true
                                                 }
                                                     ?: App.applicationScope.launch(Dispatchers.Main) {
                                                         context.makeToast(R.string.app_up_to_date)
                                                     }
                                             }
-                                            isLoading = false
                                         }
                                         .onFailure {
                                             it.printStackTrace()
                                             App.applicationScope.launch(Dispatchers.Main) {
                                                 context.makeToast(R.string.app_update_failed)
                                             }
-                                            isLoading = false
                                         }
+                                    isCheckingUpdate = false
                                 }
+                            }
                         }
                     }
                     androidx.compose.material3.HorizontalDivider()
@@ -175,8 +225,13 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
             }
         },
     )
-    if (showUpdateDialog)
-        UpdateDialog(onDismissRequest = { showUpdateDialog = false }, release = release)
+    if (showUpdateDialog) {
+        UpdateDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            release = release,
+            isUpdateAvailable = isUpdateAvailable,
+        )
+    }
 
     if (showUnavailableDialog) {
         AutoUpdateUnavailableDialog {
@@ -190,12 +245,14 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
 fun ProgressIndicatorButton(
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
+    enabled: Boolean = true,
     text: String,
     icon: ImageVector,
     onClick: () -> Unit,
 ) {
     FilledTonalButton(
         modifier = modifier,
+        enabled = enabled,
         onClick = onClick,
         contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
     ) {

@@ -5,6 +5,13 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-08
+
+### ✨ Release Notes & Updater Polish
+- **Formatted In-App Release Notes**: Render Markdown headings, bullets, bold/italic text, inline code chips, dividers, and clickable HTTPS links instead of raw Markdown syntax in the update dialog.
+- **Update Dialog & Progress UX**: Show release version tag, publish date, and matching APK size; add a determinate/indeterminate progress bar with tabular percentages (`fontFeatureSettings = "tnum"`); allow Back/outside dismiss when idle; cancel in-flight downloads cleanly on dismiss.
+- **Unified Installer Flow & Updater Hardening**: Unify `UpdateDialog` and `AppUpdater` permission/install handling (`REQUEST_INSTALL_PACKAGES`), add a **Release notes** button under Settings → Auto-Update, exclude draft releases, use `tagName` version fallback and `Long` asset sizes, and surface HTTP/missing-asset errors instead of failing silently.
+
 ## [3.4.0] - 2026-12-08
 
 ### ✨ New Features

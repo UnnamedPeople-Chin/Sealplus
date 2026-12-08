@@ -4,8 +4,13 @@ import com.junkfood.seal.download.TaskFactory
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.FileUtil
 import com.junkfood.seal.util.Format
+import com.junkfood.seal.util.ReleaseNoteBlock
+import com.junkfood.seal.util.ReleaseNoteSpan
+import com.junkfood.seal.util.ReleaseNotesParser
 import com.junkfood.seal.util.TikTokPhotoPost
 import com.junkfood.seal.util.TikTokPhotoUtil
+import com.junkfood.seal.util.UpdateUtil
+import com.junkfood.seal.util.UpdateUtil.resolveVersion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -337,5 +342,105 @@ class IssueFixesTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun releaseNotesParser_parsesStructureInlineSpansAndRejectsUnsafeLinks() {
+        val markdown =
+            """
+            <!-- internal comment -->
+            ## What's New in v3.4.0
+
+            ### TikTok Support
+            - **Full `/photo/` support**: saves slides to `Downloads/SealPlus/Photos`
+              with *optional* MP3 audio ([Seal #2331](https://github.com/JunkFood02/Seal/issues/2331)).
+              - Nested point with unsafe [click](javascript:alert(1)) and [file](file:///etc/passwd).
+
+            ---
+            Visit https only or read summary.
+            """.trimIndent()
+
+        val blocks = ReleaseNotesParser.parse(markdown, dialogTitle = "Seal Plus v3.4.0")
+        assertTrue(blocks[0] is ReleaseNoteBlock.Heading)
+        val heading = blocks[0] as ReleaseNoteBlock.Heading
+        assertEquals(3, heading.level)
+        assertEquals(listOf(ReleaseNoteSpan.Text("TikTok Support")), heading.spans)
+
+        val bullet1 = blocks[1] as ReleaseNoteBlock.BulletItem
+        assertEquals(0, bullet1.indentLevel)
+        assertTrue(bullet1.spans.contains(ReleaseNoteSpan.Bold("Full ")))
+        assertTrue(bullet1.spans.contains(ReleaseNoteSpan.Code("/photo/")))
+        assertTrue(bullet1.spans.contains(ReleaseNoteSpan.Code("Downloads/SealPlus/Photos")))
+        assertTrue(bullet1.spans.contains(ReleaseNoteSpan.Italic("optional")))
+        assertTrue(
+            bullet1.spans.contains(
+                ReleaseNoteSpan.Link(
+                    label = "Seal #2331",
+                    url = "https://github.com/JunkFood02/Seal/issues/2331",
+                )
+            )
+        )
+
+        val bullet2 = blocks[2] as ReleaseNoteBlock.BulletItem
+        assertEquals(1, bullet2.indentLevel)
+        assertFalse(bullet2.spans.any { it is ReleaseNoteSpan.Link })
+        assertTrue(bullet2.spans.contains(ReleaseNoteSpan.Text("click")))
+        assertTrue(bullet2.spans.contains(ReleaseNoteSpan.Text("file")))
+
+        assertEquals(ReleaseNoteBlock.Divider, blocks[3])
+        assertEquals(
+            ReleaseNoteBlock.Paragraph(
+                listOf(ReleaseNoteSpan.Text("Visit https only or read summary."))
+            ),
+            blocks[4],
+        )
+    }
+
+    @Test
+    fun updateUtilHelpers_resolveVersionSelectAssetAndFormatMetadata() {
+        val release =
+            UpdateUtil.Release(
+                tagName = "v3.4.1",
+                name = "Release Notes Polish",
+                publishedAt = "2026-12-08T04:27:10Z",
+                assets =
+                    listOf(
+                        UpdateUtil.AssetsItem(
+                            name = "SealPlus-3.4.1-arm64-v8a.apk.sha256",
+                            size = 128L,
+                            browserDownloadUrl = "https://example.com/sha256",
+                        ),
+                        UpdateUtil.AssetsItem(
+                            name = "SealPlus-3.4.1-universal.apk",
+                            size = 95_000_000L,
+                            browserDownloadUrl = "https://example.com/universal.apk",
+                        ),
+                        UpdateUtil.AssetsItem(
+                            name = "SealPlus-3.4.1-arm64-v8a.apk",
+                            size = 70_480_779L,
+                            browserDownloadUrl = "https://example.com/arm64.apk",
+                        ),
+                    ),
+            )
+
+        val resolved = release.resolveVersion()
+        assertEquals("3.4.1", resolved.toVersionName())
+
+        val matchedArm64 =
+            UpdateUtil.findMatchingAsset(release, supportedAbis = arrayOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals("SealPlus-3.4.1-arm64-v8a.apk", matchedArm64?.name)
+
+        val fallbackUniversal =
+            UpdateUtil.findMatchingAsset(release, supportedAbis = arrayOf("x86_64"))
+        assertEquals("SealPlus-3.4.1-universal.apk", fallbackUniversal?.name)
+
+        val formattedDate = ReleaseNotesParser.formatReleaseDate("2026-12-08T04:27:10Z")
+        assertTrue(!formattedDate.isNullOrBlank() && formattedDate.contains("2026"))
+        assertNull(ReleaseNotesParser.formatReleaseDate("invalid-date"))
+
+        assertEquals("67.2 MB", ReleaseNotesParser.formatApkSize(70_480_779L))
+        assertEquals("512 KB", ReleaseNotesParser.formatApkSize(524_288L))
+        assertNull(ReleaseNotesParser.formatApkSize(0L))
+        assertNull(ReleaseNotesParser.formatApkSize(null))
     }
 }

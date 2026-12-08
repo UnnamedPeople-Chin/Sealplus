@@ -463,4 +463,10 @@
     <string name="tiktok_photo_slide_label">Foto %1$d dari %2$d</string>
     <string name="tiktok_photo_selected">Dipilih</string>
     <string name="tiktok_photo_select">Pilih</string>
+
+    <!-- In-app updater & release notes strings -->
+    <string name="release_notes">Catatan rilis</string>
+    <string name="release_notes_empty">Tidak ada catatan rilis.</string>
+    <string name="downloading_update">Mengunduh pembaruan…</string>
+    <string name="install">Pasang</string>
 </resources>

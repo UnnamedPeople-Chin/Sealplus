@@ -45,7 +45,7 @@ android {
         applicationId = "com.maheshtechnicals.sealplus"
         minSdk = 24
         targetSdk = 37
-        versionCode = 304_000_400
+        versionCode = 304_010_400
         check(versionCode == currentVersionCode)
 
         versionName = baseVersionName

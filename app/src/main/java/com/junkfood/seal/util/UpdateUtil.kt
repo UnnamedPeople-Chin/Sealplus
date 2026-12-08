@@ -14,6 +14,7 @@ import com.junkfood.seal.util.PreferenceUtil.getInt
 import com.junkfood.seal.util.PreferenceUtil.updateLong
 import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
+import java.io.IOException
 import java.util.regex.Pattern
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -82,22 +83,51 @@ object UpdateUtil {
                 }
         }
 
-    private fun getLatestRelease(): Release =
+    fun Release.resolveVersion(): Version =
+        (tagName?.takeIf { it.isNotBlank() } ?: name).toVersion()
+
+    fun findMatchingAsset(
+        release: Release,
+        supportedAbis: Array<String> = Build.SUPPORTED_ABIS,
+    ): AssetsItem? {
+        val apkAssets =
+            release.assets?.filter { it.name?.endsWith(".apk", ignoreCase = true) == true }
+                ?: return null
+        for (abi in supportedAbis) {
+            apkAssets.firstOrNull { it.name?.contains(abi, ignoreCase = true) == true }?.let {
+                return it
+            }
+        }
+        return apkAssets.firstOrNull {
+            it.name?.contains("universal", ignoreCase = true) == true
+        } ?: apkAssets.firstOrNull()
+    }
+
+    fun getLatestRelease(): Release =
         getClient().newCall(requestForReleases).execute().use { response ->
-            val body = response.body ?: throw java.io.IOException("Empty response body from releases API")
+            if (!response.isSuccessful) {
+                throw IOException("GitHub releases API HTTP ${response.code}")
+            }
+            val body =
+                response.body ?: throw IOException("Empty response body from releases API")
             val releaseList = jsonFormat.decodeFromString<List<Release>>(body.string())
             val stable = UPDATE_CHANNEL.getInt() == STABLE
             releaseList
-                .filter { if (stable) it.name.toVersion() is Version.Stable else true }
-                .maxByOrNull { it.name.toVersion() } ?: throw Exception("No valid release found")
+                .asSequence()
+                .filter { it.draft != true }
+                .filter { if (stable) it.resolveVersion() is Version.Stable else true }
+                .maxByOrNull { it.resolveVersion() } ?: throw IOException("No valid release found")
         }
+
+    fun isUpdateAvailable(release: Release, context: Context = App.context): Boolean =
+        context.getCurrentVersion() < release.resolveVersion()
 
     suspend fun checkForUpdate(context: Context = App.context): Release? =
         withContext(Dispatchers.IO) {
             runCatching {
                 val currentVersion = context.getCurrentVersion()
                 val latestRelease = getLatestRelease()
-                val latestVersion = latestRelease.name.toVersion()
+                val latestVersion = latestRelease.resolveVersion()
                 if (currentVersion < latestVersion) latestRelease else null
             }.getOrNull()
         }
@@ -143,7 +173,7 @@ object UpdateUtil {
                         .getPackageArchiveInfo(apkFile.absolutePath, 0)
                         ?.versionName
                         .toVersion()
-                if (apkVersion == null || apkVersion <= context.getCurrentVersion()) {
+                if (apkVersion == EMPTY_VERSION || apkVersion <= context.getCurrentVersion()) {
                     apkFile.delete()
                 }
             }
@@ -154,41 +184,43 @@ object UpdateUtil {
         release: Release,
     ): Flow<DownloadStatus> =
         withContext(Dispatchers.IO) {
-            val apkVersion =
-                context.packageManager
-                    .getPackageArchiveInfo(context.getLatestApk().absolutePath, 0)
-                    ?.versionName
-                    .toVersion()
-
-            Log.d(TAG, apkVersion.toString())
-
-            if (apkVersion != null && apkVersion >= release.name.toVersion()) {
-                return@withContext flow<DownloadStatus> {
-                    emit(DownloadStatus.Finished(context.getLatestApk()))
+            val apkFile = context.getLatestApk()
+            if (apkFile.exists()) {
+                val apkVersion =
+                    context.packageManager
+                        .getPackageArchiveInfo(apkFile.absolutePath, 0)
+                        ?.versionName
+                        .toVersion()
+                val targetVersion = release.resolveVersion()
+                Log.d(TAG, apkVersion.toString())
+                if (
+                    apkVersion != EMPTY_VERSION &&
+                        targetVersion != EMPTY_VERSION &&
+                        apkVersion >= targetVersion
+                ) {
+                    return@withContext flow<DownloadStatus> {
+                        emit(DownloadStatus.Finished(apkFile))
+                    }
                 }
             }
 
-            val abiList = Build.SUPPORTED_ABIS
-            val preferredArch = abiList.firstOrNull() ?: return@withContext emptyFlow()
-
             val targetUrl =
-                release.assets?.find { asset ->
-                    asset.name?.contains(preferredArch, ignoreCase = true) == true
-                }?.browserDownloadUrl
-                    ?: release.assets?.find { asset ->
-                        asset.name?.contains("universal", ignoreCase = true) == true ||
-                            asset.name?.endsWith(".apk", ignoreCase = true) == true
-                    }?.browserDownloadUrl
-                    ?: return@withContext emptyFlow()
+                findMatchingAsset(release)?.browserDownloadUrl
+                    ?: throw IOException("No compatible APK asset found for this device")
             val request = Request.Builder().url(targetUrl).build()
-            try {
-                val response = getClient().newCall(request).execute()
-                val responseBody = response.body ?: return@withContext emptyFlow()
-                return@withContext responseBody.downloadFileWithProgress(context.getLatestApk())
-            } catch (e: Exception) {
-                e.printStackTrace()
+            val response = getClient().newCall(request).execute()
+            if (!response.isSuccessful) {
+                val code = response.code
+                response.close()
+                throw IOException("Failed to download APK (HTTP $code)")
             }
-            emptyFlow()
+            val responseBody =
+                response.body
+                    ?: run {
+                        response.close()
+                        throw IOException("APK download response was empty")
+                    }
+            return@withContext responseBody.downloadFileWithProgress(apkFile)
         }
 
     private fun ResponseBody.downloadFileWithProgress(saveFile: File): Flow<DownloadStatus> =
@@ -261,7 +293,7 @@ object UpdateUtil {
     data class AssetsItem(
         val name: String? = null,
         @SerialName("content_type") val contentType: String? = null,
-        val size: Int? = null,
+        val size: Long? = null,
         @SerialName("download_count") val downloadCount: Int? = null,
         @SerialName("created_at") val createdAt: String? = null,
         @SerialName("updated_at") val updatedAt: String? = null,
