@@ -5,6 +5,13 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0] - 2026-12-18
+
+### 🎬 TikTok Photo to MP4 Video
+- **Combined MP4 Video Export**: Save TikTok `/photo/` posts and slideshows directly as a single **MP4** video (`H.264` + `AAC`) using the bundled `FFmpeg` runtime, instead of separate images and MP3 audio.
+- **Photos vs Video (MP4) Mode Toggle**: Switch between saving individual photos or combining selected slides and background audio into one video in the TikTok Photo picker (single-photo posts with audio default to Video mode).
+- **Adaptive Slideshow Sizing & Timing**: Automatically fit 1 or more slides to the post's audio length (minimum 1.5s per slide with seamless audio looping when needed), keep aspect ratios consistent with even H.264 canvas dimensions, scan into Gallery, and log to Downloads History.
+
 ## [3.4.1] - 2026-12-08
 
 ### ✨ Release Notes & Updater Polish

@@ -39,7 +39,9 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.rememberModalBottomSheetState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -52,6 +54,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -97,6 +102,11 @@ import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Se
 import com.junkfood.seal.util.TikTokPhotoPost
 import com.junkfood.seal.util.TikTokPhotoUtil
 import kotlinx.coroutines.launch
+
+private enum class TikTokPhotoOutputMode {
+    PHOTOS,
+    VIDEO,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,6 +161,13 @@ private fun TikTokPhotoSelectionContent(
             mutableStateListOf<Int>().apply { addAll(post.images.indices) }
         }
     var includeAudio by rememberSaveable(post.id) { mutableStateOf(false) }
+    var outputMode by
+        rememberSaveable(post.id) {
+            mutableStateOf(
+                if (totalCount == 1 && hasAudio) TikTokPhotoOutputMode.VIDEO
+                else TikTokPhotoOutputMode.PHOTOS
+            )
+        }
     var previewIndex by remember { mutableStateOf<Int?>(null) }
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
@@ -163,7 +180,11 @@ private fun TikTokPhotoSelectionContent(
         }
 
     val allSelected = totalCount > 0 && selectedIndices.size == totalCount
-    val canDownload = selectedIndices.isNotEmpty() || (includeAudio && hasAudio)
+    val canDownload =
+        when (outputMode) {
+            TikTokPhotoOutputMode.PHOTOS -> selectedIndices.isNotEmpty() || (includeAudio && hasAudio)
+            TikTokPhotoOutputMode.VIDEO -> selectedIndices.isNotEmpty()
+        }
 
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -212,6 +233,68 @@ private fun TikTokPhotoSelectionContent(
             Surface(tonalElevation = 3.dp) {
                 Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
                     HorizontalDivider(modifier = Modifier.fillMaxWidth())
+                    SingleChoiceSegmentedButtonRow(
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp)
+                    ) {
+                        SegmentedButton(
+                            selected = outputMode == TikTokPhotoOutputMode.PHOTOS,
+                            onClick = {
+                                if (outputMode != TikTokPhotoOutputMode.PHOTOS) {
+                                    view.slightHapticFeedback()
+                                    outputMode = TikTokPhotoOutputMode.PHOTOS
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            icon = {
+                                SegmentedButtonDefaults.Icon(
+                                    active = outputMode == TikTokPhotoOutputMode.PHOTOS
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoLibrary,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SegmentedButtonDefaults.IconSize),
+                                    )
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.tiktok_mode_photos),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                        SegmentedButton(
+                            selected = outputMode == TikTokPhotoOutputMode.VIDEO,
+                            onClick = {
+                                if (outputMode != TikTokPhotoOutputMode.VIDEO) {
+                                    view.slightHapticFeedback()
+                                    outputMode = TikTokPhotoOutputMode.VIDEO
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            icon = {
+                                SegmentedButtonDefaults.Icon(
+                                    active = outputMode == TikTokPhotoOutputMode.VIDEO
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Movie,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SegmentedButtonDefaults.IconSize),
+                                    )
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.tiktok_mode_video),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -249,29 +332,51 @@ private fun TikTokPhotoSelectionContent(
                         }
                         Spacer(modifier = Modifier.weight(1f))
                         if (hasAudio) {
-                            FilterChip(
-                                selected = includeAudio,
-                                onClick = {
-                                    view.slightHapticFeedback()
-                                    includeAudio = !includeAudio
-                                },
-                                label = {
+                            if (outputMode == TikTokPhotoOutputMode.PHOTOS) {
+                                FilterChip(
+                                    selected = includeAudio,
+                                    onClick = {
+                                        view.slightHapticFeedback()
+                                        includeAudio = !includeAudio
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.tiktok_include_audio),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector =
+                                                if (includeAudio) Icons.Outlined.Check
+                                                else Icons.Outlined.MusicNote,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(FilterChipDefaults.IconSize),
+                                        )
+                                    },
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.padding(end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MusicNote,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                     Text(
-                                        text = stringResource(R.string.tiktok_include_audio),
+                                        text = stringResource(R.string.tiktok_video_audio_included),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector =
-                                            if (includeAudio) Icons.Outlined.Check
-                                            else Icons.Outlined.MusicNote,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(FilterChipDefaults.IconSize),
-                                    )
-                                },
-                            )
+                                }
+                            }
                         }
                     }
 
@@ -279,6 +384,7 @@ private fun TikTokPhotoSelectionContent(
                         buildDownloadActionLabel(
                             selectedPhotoCount = selectedIndices.size,
                             includeAudio = includeAudio && hasAudio,
+                            outputMode = outputMode,
                         )
 
                     Button(
@@ -290,11 +396,18 @@ private fun TikTokPhotoSelectionContent(
                         enabled = canDownload,
                         onClick = {
                             view.slightHapticFeedback()
-                            TikTokPhotoUtil.enqueuePhotoDownload(
-                                post = post,
-                                selectedSlideIndices = selectedIndices.sorted(),
-                                includeAudio = includeAudio && hasAudio,
-                            )
+                            if (outputMode == TikTokPhotoOutputMode.VIDEO) {
+                                TikTokPhotoUtil.enqueueVideoDownload(
+                                    post = post,
+                                    selectedSlideIndices = selectedIndices.sorted(),
+                                )
+                            } else {
+                                TikTokPhotoUtil.enqueuePhotoDownload(
+                                    post = post,
+                                    selectedSlideIndices = selectedIndices.sorted(),
+                                    includeAudio = includeAudio && hasAudio,
+                                )
+                            }
                             onDismissRequest()
                         },
                     ) {
@@ -435,8 +548,19 @@ private fun TikTokPhotoSelectionContent(
 }
 
 @Composable
-private fun buildDownloadActionLabel(selectedPhotoCount: Int, includeAudio: Boolean): String =
-    when {
+private fun buildDownloadActionLabel(
+    selectedPhotoCount: Int,
+    includeAudio: Boolean,
+    outputMode: TikTokPhotoOutputMode,
+): String {
+    if (outputMode == TikTokPhotoOutputMode.VIDEO) {
+        return if (selectedPhotoCount <= 1) {
+            stringResource(R.string.tiktok_save_as_video_single)
+        } else {
+            stringResource(R.string.tiktok_save_as_video_multi, selectedPhotoCount)
+        }
+    }
+    return when {
         selectedPhotoCount == 0 && includeAudio ->
             stringResource(R.string.tiktok_save_audio_only)
         selectedPhotoCount <= 1 && includeAudio ->
@@ -450,6 +574,7 @@ private fun buildDownloadActionLabel(selectedPhotoCount: Int, includeAudio: Bool
         else ->
             stringResource(R.string.tiktok_save_photos, 0)
     }
+}
 
 @Composable
 private fun TikTokPhotoTile(

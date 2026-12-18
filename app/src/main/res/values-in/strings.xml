@@ -463,6 +463,15 @@
     <string name="tiktok_photo_slide_label">Foto %1$d dari %2$d</string>
     <string name="tiktok_photo_selected">Dipilih</string>
     <string name="tiktok_photo_select">Pilih</string>
+    <string name="tiktok_mode_photos">Foto</string>
+    <string name="tiktok_mode_video">Video (MP4)</string>
+    <string name="tiktok_video_audio_included">Audio disertakan</string>
+    <string name="tiktok_save_as_video_single">Simpan sebagai video (MP4)</string>
+    <string name="tiktok_save_as_video_multi">Gabung %1$d foto jadi video</string>
+    <string name="tiktok_creating_video">Membuat video TikTok…</string>
+    <string name="tiktok_merging_video">Menggabungkan foto &amp; audio ke MP4…</string>
+    <string name="tiktok_video_saved">Video disimpan ke Galeri</string>
+    <string name="tiktok_video_failed">Gagal membuat video TikTok</string>
 
     <!-- In-app updater & release notes strings -->
     <string name="release_notes">Catatan rilis</string>

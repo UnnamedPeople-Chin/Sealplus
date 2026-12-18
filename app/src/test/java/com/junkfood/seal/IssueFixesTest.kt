@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 
 class IssueFixesTest {
     @Test
@@ -442,5 +443,147 @@ class IssueFixesTest {
         assertEquals("512 KB", ReleaseNotesParser.formatApkSize(524_288L))
         assertNull(ReleaseNotesParser.formatApkSize(0L))
         assertNull(ReleaseNotesParser.formatApkSize(null))
+    }
+
+    @Test
+    fun tikTokPhotoVideoHelpers_computeCanvasTimingManifestAndFfmpegArgs() {
+        val jsonWithDuration =
+            """
+            {
+              "code": 0,
+              "msg": "success",
+              "data": {
+                "id": "7716035264551865622",
+                "title": "Kindness: Strength / Boundaries?",
+                "music_info": {
+                  "title": "original sound - ralphxaudio",
+                  "play": "https://cdn.example.com/sound.mp3",
+                  "duration": 20
+                },
+                "images": ["https://cdn.example.com/cover.jpg"],
+                "author": {"unique_id": "deepbysaqlain"}
+              }
+            }
+            """.trimIndent()
+        val parsed =
+            TikTokPhotoUtil.parseTikWmResponse(
+                jsonText = jsonWithDuration,
+                fallbackUrl = "https://www.tiktok.com/@deepbysaqlain/photo/7716035264551865622",
+            ).getOrThrow()
+        assertEquals(20, parsed.musicDurationSeconds)
+        assertEquals(
+            "Kindness_ Strength _ Boundaries_ [7716035264551865622].mp4",
+            TikTokPhotoUtil.buildVideoFileName(parsed),
+        )
+
+        // Canvas dimensions: even, no upscaling, orientation-aware
+        assertEquals(1080 to 1920, TikTokPhotoUtil.computeCanvasSize(2160, 3840))
+        assertEquals(720 to 1280, TikTokPhotoUtil.computeCanvasSize(721, 1281))
+        assertEquals(1920 to 1080, TikTokPhotoUtil.computeCanvasSize(3840, 2160))
+        assertEquals(1080 to 1080, TikTokPhotoUtil.computeCanvasSize(1440, 1440))
+        assertEquals(1080 to 1920, TikTokPhotoUtil.computeCanvasSize(0, 0))
+
+        // Slide timing rules
+        assertEquals(20.0, TikTokPhotoUtil.computeSlideDurationSeconds(1, 20.0), 0.001)
+        assertEquals(5.0, TikTokPhotoUtil.computeSlideDurationSeconds(1, null), 0.001)
+        assertEquals(5.0, TikTokPhotoUtil.computeSlideDurationSeconds(4, 20.0), 0.001)
+        assertEquals(1.5, TikTokPhotoUtil.computeSlideDurationSeconds(10, 8.0), 0.001)
+        assertEquals(3.0, TikTokPhotoUtil.computeSlideDurationSeconds(3, null), 0.001)
+
+        // Locale safety (Indonesian locale uses ',' for decimals unless Locale.US is enforced)
+        val previousLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("id-ID"))
+
+            val slide1 = File("/tmp/slide_000.jpg")
+            val slide2 = File("/tmp/slide_001.jpg")
+            val audio = File("/tmp/audio.mp3")
+            val concatFile = File("/tmp/slides.txt")
+            val outFile = File("/tmp/output.mp4")
+
+            val manifest = TikTokPhotoUtil.buildConcatManifest(listOf(slide1, slide2), 4.5)
+            assertEquals(
+                "file 'slide_000.jpg'\nduration 4.500\nfile 'slide_001.jpg'\nduration 4.500\nfile 'slide_001.jpg'\n",
+                manifest,
+            )
+
+            // Single slide with audio
+            val singleAudioCmd =
+                TikTokPhotoUtil.buildFfmpegSlideshowCommand(
+                    ffmpegPath = "/lib/libffmpeg.so",
+                    slideFiles = listOf(slide1),
+                    concatFile = null,
+                    audioFile = audio,
+                    audioDurationSeconds = 20.0,
+                    perSlideSeconds = 20.0,
+                    outputFile = outFile,
+                )
+            assertTrue("-loop" in singleAudioCmd)
+            assertTrue("-shortest" in singleAudioCmd)
+            assertTrue("libx264" in singleAudioCmd)
+            assertTrue("aac" in singleAudioCmd)
+            assertTrue("+faststart" in singleAudioCmd)
+            assertFalse("-an" in singleAudioCmd)
+
+            // Single slide without audio
+            val singleSilentCmd =
+                TikTokPhotoUtil.buildFfmpegSlideshowCommand(
+                    ffmpegPath = "/lib/libffmpeg.so",
+                    slideFiles = listOf(slide1),
+                    concatFile = null,
+                    audioFile = null,
+                    audioDurationSeconds = null,
+                    perSlideSeconds = 5.0,
+                    outputFile = outFile,
+                )
+            assertTrue("-an" in singleSilentCmd)
+            assertTrue("5.000" in singleSilentCmd)
+            assertFalse("-shortest" in singleSilentCmd)
+
+            // Multi-slide where audio is shorter than total duration -> loop audio
+            val multiLoopCmd =
+                TikTokPhotoUtil.buildFfmpegSlideshowCommand(
+                    ffmpegPath = "/lib/libffmpeg.so",
+                    slideFiles = listOf(slide1, slide2, slide1, slide2, slide1),
+                    concatFile = concatFile,
+                    audioFile = audio,
+                    audioDurationSeconds = 4.0,
+                    perSlideSeconds = 1.5,
+                    outputFile = outFile,
+                )
+            assertTrue("-stream_loop" in multiLoopCmd)
+            assertTrue("7.500" in multiLoopCmd)
+            assertTrue("aac" in multiLoopCmd)
+
+            // Multi-slide matching audio duration -> no loop needed
+            val multiFitCmd =
+                TikTokPhotoUtil.buildFfmpegSlideshowCommand(
+                    ffmpegPath = "/lib/libffmpeg.so",
+                    slideFiles = listOf(slide1, slide2),
+                    concatFile = concatFile,
+                    audioFile = audio,
+                    audioDurationSeconds = 10.0,
+                    perSlideSeconds = 5.0,
+                    outputFile = outFile,
+                )
+            assertFalse("-stream_loop" in multiFitCmd)
+            assertTrue("10.000" in multiFitCmd)
+
+            // Multi-slide silent
+            val multiSilentCmd =
+                TikTokPhotoUtil.buildFfmpegSlideshowCommand(
+                    ffmpegPath = "/lib/libffmpeg.so",
+                    slideFiles = listOf(slide1, slide2, slide1),
+                    concatFile = concatFile,
+                    audioFile = null,
+                    audioDurationSeconds = null,
+                    perSlideSeconds = 3.0,
+                    outputFile = outFile,
+                )
+            assertTrue("-an" in multiSilentCmd)
+            assertTrue("9.000" in multiSilentCmd)
+        } finally {
+            Locale.setDefault(previousLocale)
+        }
     }
 }

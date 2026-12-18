@@ -791,6 +791,15 @@
     <string name="tiktok_photo_slide_label">Photo %1$d of %2$d</string>
     <string name="tiktok_photo_selected">Selected</string>
     <string name="tiktok_photo_select">Select</string>
+    <string name="tiktok_mode_photos">Photos</string>
+    <string name="tiktok_mode_video">Video (MP4)</string>
+    <string name="tiktok_video_audio_included">Audio included</string>
+    <string name="tiktok_save_as_video_single">Save as video (MP4)</string>
+    <string name="tiktok_save_as_video_multi">Save %1$d photos as video</string>
+    <string name="tiktok_creating_video">Creating TikTok video…</string>
+    <string name="tiktok_merging_video">Combining photos &amp; audio into MP4…</string>
+    <string name="tiktok_video_saved">Video saved to Gallery</string>
+    <string name="tiktok_video_failed">Could not create TikTok video</string>
 
     <!-- In-app updater & release notes strings -->
     <string name="release_notes">Release notes</string>

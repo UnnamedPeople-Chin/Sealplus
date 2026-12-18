@@ -1,18 +1,29 @@
 package com.junkfood.seal.util
 
 import android.app.PendingIntent
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.util.Log
 import androidx.annotation.CheckResult
 import com.junkfood.seal.App
 import com.junkfood.seal.R
 import com.junkfood.seal.database.objects.DownloadedVideoInfo
+import com.yausername.ffmpeg.FFmpeg
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -32,6 +43,7 @@ data class TikTokPhotoPost(
     val images: List<String>,
     val musicUrl: String? = null,
     val musicTitle: String? = null,
+    val musicDurationSeconds: Int? = null,
 )
 
 @Serializable
@@ -61,6 +73,7 @@ private data class TikWmAuthor(
 private data class TikWmMusicInfo(
     val title: String? = null,
     val play: String? = null,
+    val duration: Int? = null,
 )
 
 object TikTokPhotoUtil {
@@ -207,6 +220,7 @@ object TikTokPhotoUtil {
             val musicUrl =
                 sanitizeMediaUrl(data.musicInfo?.play) ?: sanitizeMediaUrl(data.music)
             val musicTitle = data.musicInfo?.title?.trim()?.takeIf { it.isNotEmpty() }
+            val musicDurationSeconds = data.musicInfo?.duration?.takeIf { it > 0 }
             TikTokPhotoPost(
                 id = postId,
                 canonicalUrl = canonicalUrl,
@@ -215,6 +229,7 @@ object TikTokPhotoUtil {
                 images = images,
                 musicUrl = musicUrl,
                 musicTitle = musicTitle,
+                musicDurationSeconds = musicDurationSeconds,
             )
         }
 
@@ -273,18 +288,23 @@ object TikTokPhotoUtil {
         return if (ext in setOf("mp3", "m4a", "ogg", "opus", "aac")) ext else "mp3"
     }
 
+    private fun buildSafeFilePrefix(rawBase: String, fallback: String, postId: String): String {
+        val safeBase =
+            FileUtil.sanitizeFileName(rawBase)
+                .take(80)
+                .trimEnd('.', ' ')
+                .ifBlank { fallback }
+        val safeId = FileUtil.sanitizeFileName(postId.ifBlank { "tiktok" })
+        return "$safeBase [$safeId]"
+    }
+
     internal fun buildSlideFileName(
         post: TikTokPhotoPost,
         slideIndexZeroBased: Int,
         extension: String,
     ): String {
         val rawBase = post.title.ifBlank { post.author.ifBlank { "tiktok_photo" } }
-        val safeBase =
-            FileUtil.sanitizeFileName(rawBase)
-                .take(80)
-                .trimEnd('.', ' ')
-                .ifBlank { "tiktok_photo" }
-        val safeId = FileUtil.sanitizeFileName(post.id.ifBlank { "tiktok" })
+        val prefix = buildSafeFilePrefix(rawBase, "tiktok_photo", post.id)
         val slideSuffix =
             if (post.images.size > 1) {
                 " (${(slideIndexZeroBased + 1).toString().padStart(2, '0')})"
@@ -292,20 +312,159 @@ object TikTokPhotoUtil {
                 ""
             }
         val cleanExt = extension.trimStart('.').ifBlank { "jpg" }
-        return "$safeBase [$safeId]$slideSuffix.$cleanExt"
+        return "$prefix$slideSuffix.$cleanExt"
     }
 
     internal fun buildAudioFileName(post: TikTokPhotoPost, extension: String): String {
         val rawBase =
             post.title.ifBlank { post.musicTitle ?: post.author.ifBlank { "tiktok_audio" } }
-        val safeBase =
-            FileUtil.sanitizeFileName(rawBase)
-                .take(80)
-                .trimEnd('.', ' ')
-                .ifBlank { "tiktok_audio" }
-        val safeId = FileUtil.sanitizeFileName(post.id.ifBlank { "tiktok" })
+        val prefix = buildSafeFilePrefix(rawBase, "tiktok_audio", post.id)
         val cleanExt = extension.trimStart('.').ifBlank { "mp3" }
-        return "$safeBase [$safeId].$cleanExt"
+        return "$prefix.$cleanExt"
+    }
+
+    internal fun buildVideoFileName(post: TikTokPhotoPost): String {
+        val rawBase = post.title.ifBlank { post.author.ifBlank { "tiktok_video" } }
+        val prefix = buildSafeFilePrefix(rawBase, "tiktok_video", post.id)
+        return "$prefix.mp4"
+    }
+
+    internal fun computeCanvasSize(
+        firstWidth: Int,
+        firstHeight: Int,
+        maxShortSide: Int = 1080,
+        maxLongSide: Int = 1920,
+    ): Pair<Int, Int> {
+        if (firstWidth <= 0 || firstHeight <= 0) return maxShortSide to maxLongSide
+        val (maxW, maxH) =
+            if (firstHeight >= firstWidth) {
+                maxShortSide to maxLongSide
+            } else {
+                maxLongSide to maxShortSide
+            }
+        val scale = minOf(1.0, maxW.toDouble() / firstWidth, maxH.toDouble() / firstHeight)
+        val evenW = (((firstWidth * scale).toInt()) / 2 * 2).coerceAtLeast(2)
+        val evenH = (((firstHeight * scale).toInt()) / 2 * 2).coerceAtLeast(2)
+        return evenW to evenH
+    }
+
+    internal fun computeSlideDurationSeconds(
+        slideCount: Int,
+        audioDurationSeconds: Double?,
+    ): Double {
+        if (slideCount <= 0) return 3.0
+        val validAudio = audioDurationSeconds?.takeIf { it > 0.5 }
+        return if (slideCount == 1) {
+            validAudio?.coerceAtLeast(1.0) ?: 5.0
+        } else {
+            validAudio?.div(slideCount)?.coerceAtLeast(1.5) ?: 3.0
+        }
+    }
+
+    private fun formatFfmpegSeconds(seconds: Double): String =
+        String.format(Locale.US, "%.3f", seconds)
+
+    internal fun buildConcatManifest(slideFiles: List<File>, perSlideSeconds: Double): String {
+        if (slideFiles.isEmpty()) return ""
+        val durStr = formatFfmpegSeconds(perSlideSeconds)
+        return buildString {
+            for (file in slideFiles) {
+                val escapedName = file.name.replace("'", "'\\''")
+                append("file '").append(escapedName).append("'\n")
+                append("duration ").append(durStr).append('\n')
+            }
+            val lastEscapedName = slideFiles.last().name.replace("'", "'\\''")
+            append("file '").append(lastEscapedName).append("'\n")
+        }
+    }
+
+    internal fun buildFfmpegSlideshowCommand(
+        ffmpegPath: String,
+        slideFiles: List<File>,
+        concatFile: File?,
+        audioFile: File?,
+        audioDurationSeconds: Double?,
+        perSlideSeconds: Double,
+        outputFile: File,
+    ): List<String> {
+        require(slideFiles.isNotEmpty()) { "slideFiles must not be empty" }
+        val args =
+            mutableListOf(
+                ffmpegPath,
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+            )
+        val videoEncodeArgs =
+            listOf(
+                "-vf",
+                "fps=30,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-tune",
+                "stillimage",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+            )
+        val audioEncodeArgs = listOf("-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2")
+
+        if (slideFiles.size == 1) {
+            args.addAll(listOf("-loop", "1", "-framerate", "2"))
+            if (audioFile == null) {
+                args.addAll(listOf("-t", formatFfmpegSeconds(perSlideSeconds)))
+            }
+            args.addAll(listOf("-i", slideFiles[0].absolutePath))
+            if (audioFile != null) {
+                args.addAll(listOf("-i", audioFile.absolutePath))
+            }
+            args.addAll(videoEncodeArgs)
+            if (audioFile != null) {
+                args.addAll(audioEncodeArgs)
+                args.add("-shortest")
+            } else {
+                args.add("-an")
+            }
+            args.addAll(listOf("-movflags", "+faststart", outputFile.absolutePath))
+        } else {
+            val manifest =
+                requireNotNull(concatFile) { "concatFile is required for multi-slide slideshow" }
+            val totalDuration = perSlideSeconds * slideFiles.size
+            val shouldLoopAudio =
+                audioFile != null &&
+                    audioDurationSeconds != null &&
+                    audioDurationSeconds > 0.5 &&
+                    audioDurationSeconds < totalDuration - 0.25
+
+            args.addAll(listOf("-f", "concat", "-safe", "0", "-i", manifest.absolutePath))
+            if (audioFile != null) {
+                if (shouldLoopAudio) {
+                    args.addAll(listOf("-stream_loop", "-1"))
+                }
+                args.addAll(listOf("-i", audioFile.absolutePath))
+            }
+            args.addAll(videoEncodeArgs)
+            if (audioFile != null) {
+                args.addAll(audioEncodeArgs)
+            } else {
+                args.add("-an")
+            }
+            args.addAll(
+                listOf(
+                    "-t",
+                    formatFfmpegSeconds(totalDuration),
+                    "-movflags",
+                    "+faststart",
+                    outputFile.absolutePath,
+                )
+            )
+        }
+        return args
     }
 
     internal fun uniqueFile(dir: File, fileName: String): File {
@@ -597,6 +756,357 @@ object TikTokPhotoUtil {
                     )
                     withContext(Dispatchers.Main) {
                         App.context.makeToast(R.string.tiktok_photos_failed)
+                    }
+                }
+        }
+    }
+
+    private fun probeAudioDurationSeconds(audioFile: File, fallbackSeconds: Int?): Double? {
+        val retriever = MediaMetadataRetriever()
+        val probed =
+            try {
+                retriever.setDataSource(audioFile.absolutePath)
+                retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?.div(1000.0)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        return probed ?: fallbackSeconds?.takeIf { it > 0 }?.toDouble()
+    }
+
+    private fun normalizeSlideToCanvas(
+        imageBytes: ByteArray,
+        targetSize: Pair<Int, Int>?,
+        outputFile: File,
+    ): Pair<Int, Int> {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            throw IOException("Failed to decode TikTok photo dimensions")
+        }
+        val target = targetSize ?: computeCanvasSize(boundsOpts.outWidth, boundsOpts.outHeight)
+        val (targetW, targetH) = target
+
+        var sampleSize = 1
+        val halfW = boundsOpts.outWidth / 2
+        val halfH = boundsOpts.outHeight / 2
+        while ((halfW / sampleSize) >= targetW && (halfH / sampleSize) >= targetH) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val src =
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, decodeOpts)
+                ?: throw IOException("Failed to decode TikTok photo")
+        var out: Bitmap? = null
+        try {
+            out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawColor(Color.BLACK)
+            val scale = minOf(targetW.toFloat() / src.width, targetH.toFloat() / src.height)
+            val drawW = src.width * scale
+            val drawH = src.height * scale
+            val left = (targetW - drawW) / 2f
+            val top = (targetH - drawH) / 2f
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(src, null, RectF(left, top, left + drawW, top + drawH), paint)
+            FileOutputStream(outputFile).use { fos ->
+                if (!out.compress(Bitmap.CompressFormat.JPEG, 95, fos)) {
+                    throw IOException("Failed to write normalized slide frame")
+                }
+            }
+            return target
+        } finally {
+            src.recycle()
+            out?.recycle()
+        }
+    }
+
+    private fun resolveFfmpegExecutable(context: Context): Pair<File, Map<String, String>> {
+        val binDir = File(context.applicationInfo.nativeLibraryDir)
+        val ffmpegBin = File(binDir, "libffmpeg.so")
+        val packagesDir = File(File(context.noBackupFilesDir, "youtubedl-android"), "packages")
+        val ffmpegLibDir = File(packagesDir, "ffmpeg/usr/lib")
+        val pythonLibDir = File(packagesDir, "python/usr/lib")
+        if (!ffmpegLibDir.exists()) {
+            FFmpeg.init(context.applicationContext)
+        }
+        if (!ffmpegBin.exists()) {
+            throw IOException("Bundled FFmpeg binary not found")
+        }
+
+        val ldParts =
+            buildList {
+                add(ffmpegLibDir.absolutePath)
+                add(pythonLibDir.absolutePath)
+                add(binDir.absolutePath)
+                System.getenv("LD_LIBRARY_PATH")?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+        val pathParts =
+            buildList {
+                System.getenv("PATH")?.takeIf { it.isNotBlank() }?.let { add(it) }
+                add(binDir.absolutePath)
+            }
+        val env =
+            mapOf(
+                "LD_LIBRARY_PATH" to ldParts.joinToString(File.pathSeparator),
+                "PATH" to pathParts.joinToString(File.pathSeparator),
+            )
+        return ffmpegBin to env
+    }
+
+    private fun runFfmpegProcess(command: List<String>, workDir: File, env: Map<String, String>) {
+        val processBuilder = ProcessBuilder(command).directory(workDir).redirectErrorStream(true)
+        processBuilder.environment().putAll(env)
+        val process = processBuilder.start()
+        var completed = false
+        val tailLines = ArrayDeque<String>(40)
+        try {
+            process.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (tailLines.size >= 40) tailLines.removeFirst()
+                    tailLines.addLast(line)
+                }
+            }
+            val exitCode = process.waitFor()
+            completed = true
+            if (exitCode != 0) {
+                val tail = tailLines.joinToString("\n").ifBlank { "No FFmpeg error output" }
+                throw IOException("FFmpeg failed (exit $exitCode): $tail")
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            if (!completed) {
+                process.destroyForcibly()
+            }
+        }
+    }
+
+    @CheckResult
+    suspend fun downloadAsVideo(
+        post: TikTokPhotoPost,
+        selectedSlideIndices: List<Int>,
+        onDownloadProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+        onRendering: () -> Unit = {},
+    ): Result<String> =
+        withContext(Dispatchers.IO) {
+            val validIndices =
+                selectedSlideIndices
+                    .filter { it in post.images.indices }
+                    .distinct()
+                    .sorted()
+            if (validIndices.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("No photos selected"))
+            }
+
+            runCatching {
+                App.awaitLibrariesInitialized()
+                val workDir =
+                    File(
+                            App.context.cacheDir,
+                            "tiktok_slideshow_${post.id}_${System.currentTimeMillis()}",
+                        )
+                        .apply { mkdirs() }
+                try {
+                    val hasAudio = !post.musicUrl.isNullOrBlank()
+                    val totalSteps = validIndices.size + if (hasAudio) 1 else 0
+                    var completed = 0
+                    var canvasSize: Pair<Int, Int>? = null
+                    val slideFiles = mutableListOf<File>()
+
+                    for ((slot, slideIdx) in validIndices.withIndex()) {
+                        val (_, bytes) = downloadBinary(post.images[slideIdx])
+                        val slideFile =
+                            File(workDir, "slide_${slot.toString().padStart(3, '0')}.jpg")
+                        canvasSize = normalizeSlideToCanvas(bytes, canvasSize, slideFile)
+                        slideFiles.add(slideFile)
+                        completed++
+                        onDownloadProgress(completed, totalSteps)
+                    }
+
+                    val audioFile =
+                        post.musicUrl?.takeIf { it.isNotBlank() }?.let { musicUrl ->
+                            val (contentType, bytes) = downloadBinary(musicUrl)
+                            val ext = detectAudioExtension(contentType, musicUrl)
+                            val file = File(workDir, "audio.$ext")
+                            file.writeBytes(bytes)
+                            completed++
+                            onDownloadProgress(completed, totalSteps)
+                            file
+                        }
+
+                    val audioDuration =
+                        audioFile?.let { probeAudioDurationSeconds(it, post.musicDurationSeconds) }
+                    val perSlideSeconds =
+                        computeSlideDurationSeconds(slideFiles.size, audioDuration)
+                    val concatFile =
+                        if (slideFiles.size >= 2) {
+                            File(workDir, "slides.txt").apply {
+                                writeText(buildConcatManifest(slideFiles, perSlideSeconds))
+                            }
+                        } else {
+                            null
+                        }
+
+                    val tempOut = File(workDir, "output.mp4")
+                    onRendering()
+                    val (ffmpegBin, env) = resolveFfmpegExecutable(App.context)
+                    val command =
+                        buildFfmpegSlideshowCommand(
+                            ffmpegPath = ffmpegBin.absolutePath,
+                            slideFiles = slideFiles,
+                            concatFile = concatFile,
+                            audioFile = audioFile,
+                            audioDurationSeconds = audioDuration,
+                            perSlideSeconds = perSlideSeconds,
+                            outputFile = tempOut,
+                        )
+                    runFfmpegProcess(command, workDir, env)
+                    if (!tempOut.exists() || tempOut.length() <= 0L) {
+                        throw IOException("Generated video file is empty")
+                    }
+
+                    val videoDir =
+                        File(
+                                App.videoDownloadDir.ifBlank {
+                                    FileUtil.getExternalDownloadDirectory().absolutePath
+                                }
+                            )
+                            .apply { mkdirs() }
+                    val finalFile = uniqueFile(videoDir, buildVideoFileName(post))
+                    try {
+                        tempOut.inputStream().use { input ->
+                            finalFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    } catch (th: Throwable) {
+                        finalFile.delete()
+                        throw th
+                    }
+
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            App.context,
+                            arrayOf(finalFile.absolutePath),
+                            arrayOf("video/mp4"),
+                            null,
+                        )
+                    }
+
+                    DatabaseUtil.insertInfo(
+                        DownloadedVideoInfo(
+                            id = 0,
+                            videoTitle = post.title.ifBlank { "TikTok Video" },
+                            videoAuthor = post.author.ifBlank { "TikTok" },
+                            videoUrl = post.canonicalUrl,
+                            thumbnailUrl = post.images.firstOrNull().orEmpty(),
+                            videoPath = finalFile.absolutePath,
+                            videoId = post.id,
+                            extractor = "TikTok",
+                        )
+                    )
+                    finalFile.absolutePath
+                } finally {
+                    runCatching { workDir.deleteRecursively() }
+                }
+            }.onFailure { th ->
+                if (th is CancellationException) throw th
+            }
+        }
+
+    fun enqueueVideoDownload(post: TikTokPhotoPost, selectedSlideIndices: List<Int>) {
+        val validCount =
+            selectedSlideIndices.filter { it in post.images.indices }.distinct().size
+        if (validCount == 0) return
+
+        val postTitle =
+            post.title.ifBlank {
+                post.author.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "TikTok Video"
+            }
+        val notificationId =
+            "tiktok_video_${post.id}_${System.currentTimeMillis()}".hashCode()
+        val hasAudio = !post.musicUrl.isNullOrBlank()
+        val totalAssets = validCount + if (hasAudio) 1 else 0
+
+        App.applicationScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                App.context.makeToast(R.string.tiktok_creating_video)
+            }
+            NotificationUtil.notifyProgress(
+                notificationId = notificationId,
+                progress = 0,
+                text = App.context.getString(R.string.tiktok_photo_progress, 0, totalAssets),
+                title = postTitle,
+                taskId = null,
+            )
+
+            val result =
+                downloadAsVideo(
+                    post = post,
+                    selectedSlideIndices = selectedSlideIndices,
+                    onDownloadProgress = { completed, total ->
+                        val pct =
+                            if (total > 0) ((completed * 65f) / total).toInt().coerceIn(0, 65)
+                            else 65
+                        NotificationUtil.notifyProgress(
+                            notificationId = notificationId,
+                            progress = pct,
+                            text =
+                                App.context.getString(
+                                    R.string.tiktok_photo_progress,
+                                    completed,
+                                    total,
+                                ),
+                            title = postTitle,
+                            taskId = null,
+                        )
+                    },
+                    onRendering = {
+                        NotificationUtil.notifyProgress(
+                            notificationId = notificationId,
+                            progress = -1,
+                            text = App.context.getString(R.string.tiktok_merging_video),
+                            title = postTitle,
+                            taskId = null,
+                        )
+                    },
+                )
+
+            result
+                .onSuccess { videoPath ->
+                    val openIntent =
+                        FileUtil.createIntentForOpeningFile(videoPath)?.let {
+                            PendingIntent.getActivity(
+                                App.context,
+                                notificationId,
+                                it,
+                                PendingIntent.FLAG_IMMUTABLE,
+                            )
+                        }
+                    val savedText = App.context.getString(R.string.tiktok_video_saved)
+                    NotificationUtil.finishNotification(
+                        notificationId = notificationId,
+                        title = postTitle,
+                        text = savedText,
+                        intent = openIntent,
+                    )
+                    withContext(Dispatchers.Main) { App.context.makeToast(savedText) }
+                }
+                .onFailure { th ->
+                    NotificationUtil.cancelNotification(notificationId)
+                    NotificationUtil.notifyError(
+                        title = postTitle,
+                        textId = R.string.tiktok_video_failed,
+                        notificationId = notificationId,
+                        report = th.message ?: "Unknown error",
+                    )
+                    withContext(Dispatchers.Main) {
+                        App.context.makeToast(R.string.tiktok_video_failed)
                     }
                 }
         }
