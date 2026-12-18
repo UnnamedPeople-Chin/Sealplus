@@ -582,6 +582,23 @@ class IssueFixesTest {
                 )
             assertTrue("-an" in multiSilentCmd)
             assertTrue("9.000" in multiSilentCmd)
+
+            // FFmpeg runtime environment includes python, ffmpeg, and aria2c (provides libc++_shared.so for librubberband.so)
+            val env =
+                TikTokPhotoUtil.buildFfmpegEnvironment(
+                    packagesDir = File("/data/packages"),
+                    binDir = File("/app/lib/arm64"),
+                    cacheDir = File("/data/cache"),
+                    existingPath = "/system/bin",
+                )
+            val ld = env["LD_LIBRARY_PATH"]!!.replace('\\', '/')
+            val idxPython = ld.indexOf("/data/packages/python/usr/lib")
+            val idxFfmpeg = ld.indexOf("/data/packages/ffmpeg/usr/lib")
+            val idxAria2c = ld.indexOf("/data/packages/aria2c/usr/lib")
+            assertTrue(idxPython >= 0 && idxFfmpeg > idxPython && idxAria2c > idxFfmpeg)
+            val pathEnv = env["PATH"]!!.replace('\\', '/')
+            assertTrue("/system/bin:" in pathEnv && pathEnv.endsWith("/app/lib/arm64"))
+            assertTrue(env["TMPDIR"]!!.replace('\\', '/').endsWith("/data/cache"))
         } finally {
             Locale.setDefault(previousLocale)
         }

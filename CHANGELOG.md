@@ -5,6 +5,11 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.1] - 2026-12-19
+
+### 🐛 Bug Fixes
+- **TikTok Photo-to-Video FFmpeg Linker Fix**: Included `packages/aria2c/usr/lib` (`libc++_shared.so` bundled inside `libaria2c.zip.so`, initialized via `Aria2c.init()`) in `LD_LIBRARY_PATH` when invoking `libffmpeg.so`, preventing `CANNOT LINK EXECUTABLE ... librubberband.so` errors during MP4 slideshow rendering.
+
 ## [3.5.0] - 2026-12-18
 
 ### 🎬 TikTok Photo to MP4 Video

@@ -15,6 +15,7 @@ import androidx.annotation.CheckResult
 import com.junkfood.seal.App
 import com.junkfood.seal.R
 import com.junkfood.seal.database.objects.DownloadedVideoInfo
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import java.io.File
 import java.io.FileOutputStream
@@ -827,37 +828,51 @@ object TikTokPhotoUtil {
         }
     }
 
-    private fun resolveFfmpegExecutable(context: Context): Pair<File, Map<String, String>> {
-        val binDir = File(context.applicationInfo.nativeLibraryDir)
-        val ffmpegBin = File(binDir, "libffmpeg.so")
-        val packagesDir = File(File(context.noBackupFilesDir, "youtubedl-android"), "packages")
-        val ffmpegLibDir = File(packagesDir, "ffmpeg/usr/lib")
+    internal fun buildFfmpegEnvironment(
+        packagesDir: File,
+        binDir: File,
+        cacheDir: File,
+        existingPath: String? = System.getenv("PATH"),
+    ): Map<String, String> {
         val pythonLibDir = File(packagesDir, "python/usr/lib")
-        if (!ffmpegLibDir.exists()) {
-            FFmpeg.init(context.applicationContext)
+        val ffmpegLibDir = File(packagesDir, "ffmpeg/usr/lib")
+        val aria2cLibDir = File(packagesDir, "aria2c/usr/lib")
+        val ldLibraryPath =
+            listOf(
+                    pythonLibDir.absolutePath,
+                    ffmpegLibDir.absolutePath,
+                    aria2cLibDir.absolutePath,
+                )
+                .joinToString(":")
+        val path =
+            listOfNotNull(
+                    existingPath?.takeIf { it.isNotBlank() },
+                    binDir.absolutePath,
+                )
+                .joinToString(":")
+        return mapOf(
+            "LD_LIBRARY_PATH" to ldLibraryPath,
+            "PATH" to path,
+            "TMPDIR" to cacheDir.absolutePath,
+        )
+    }
+
+    private fun resolveFfmpegExecutable(context: Context): Pair<File, Map<String, String>> {
+        val appContext = context.applicationContext
+        val binDir = File(appContext.applicationInfo.nativeLibraryDir)
+        val ffmpegBin = File(binDir, "libffmpeg.so")
+        val packagesDir = File(File(appContext.noBackupFilesDir, "youtubedl-android"), "packages")
+        if (!File(packagesDir, "ffmpeg/usr/lib").exists()) {
+            FFmpeg.init(appContext)
+        }
+        if (!File(packagesDir, "aria2c/usr/lib").exists()) {
+            Aria2c.init(appContext)
         }
         if (!ffmpegBin.exists()) {
             throw IOException("Bundled FFmpeg binary not found")
         }
 
-        val ldParts =
-            buildList {
-                add(ffmpegLibDir.absolutePath)
-                add(pythonLibDir.absolutePath)
-                add(binDir.absolutePath)
-                System.getenv("LD_LIBRARY_PATH")?.takeIf { it.isNotBlank() }?.let { add(it) }
-            }
-        val pathParts =
-            buildList {
-                System.getenv("PATH")?.takeIf { it.isNotBlank() }?.let { add(it) }
-                add(binDir.absolutePath)
-            }
-        val env =
-            mapOf(
-                "LD_LIBRARY_PATH" to ldParts.joinToString(File.pathSeparator),
-                "PATH" to pathParts.joinToString(File.pathSeparator),
-            )
-        return ffmpegBin to env
+        return ffmpegBin to buildFfmpegEnvironment(packagesDir, binDir, appContext.cacheDir)
     }
 
     private fun runFfmpegProcess(command: List<String>, workDir: File, env: Map<String, String>) {
