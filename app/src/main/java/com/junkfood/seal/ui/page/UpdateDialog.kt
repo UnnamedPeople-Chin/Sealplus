@@ -6,31 +6,42 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.NewReleases
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,15 +64,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.junkfood.seal.App
 import com.junkfood.seal.R
+import com.junkfood.seal.ui.component.SealModalBottomSheet
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.util.ReleaseNoteBlock
 import com.junkfood.seal.util.ReleaseNoteSpan
@@ -118,6 +131,7 @@ fun UpdateDialog(
             ?: release.tagName?.takeIf { it.isNotBlank() }
             ?: stringResource(R.string.release)
     val matchingAsset = remember(release) { UpdateUtil.findMatchingAsset(release) }
+    val currentVersionName = remember { App.packageInfo.versionName }
     val publishedDate = remember(release.publishedAt) { ReleaseNotesParser.formatReleaseDate(release.publishedAt) }
     val apkSizeText = remember(matchingAsset) { ReleaseNotesParser.formatApkSize(matchingAsset?.size) }
 
@@ -131,6 +145,7 @@ fun UpdateDialog(
         onDismissRequest = handleDismiss,
         title = safeTitle,
         versionTag = release.tagName,
+        currentVersionName = currentVersionName,
         publishedDate = publishedDate,
         apkSizeText = apkSizeText,
         onConfirmUpdate = {
@@ -166,6 +181,7 @@ fun UpdateDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UpdateDialogImpl(
     onDismissRequest: () -> Unit,
@@ -174,6 +190,7 @@ fun UpdateDialogImpl(
     releaseNote: String,
     downloadStatus: UpdateUtil.DownloadStatus,
     versionTag: String? = null,
+    currentVersionName: String? = null,
     publishedDate: String? = null,
     apkSizeText: String? = null,
     isUpdateAvailable: Boolean = true,
@@ -182,93 +199,130 @@ fun UpdateDialogImpl(
         remember(releaseNote, title) {
             ReleaseNotesParser.parse(markdown = releaseNote, dialogTitle = title)
         }
+    val (headerTitle, versionBadge) =
+        remember(title, versionTag) {
+            ReleaseNotesParser.splitHeaderTitleAndBadge(title = title, versionTag = versionTag)
+        }
+    val versionTransition =
+        remember(currentVersionName, versionTag, isUpdateAvailable) {
+            if (isUpdateAvailable) {
+                ReleaseNotesParser.formatVersionTransition(currentVersionName, versionTag)
+            } else {
+                null
+            }
+        }
     val metaItems =
-        remember(title, versionTag, publishedDate, apkSizeText) {
+        remember(versionTransition, publishedDate, apkSizeText) {
             listOfNotNull(
-                versionTag?.takeIf { it.isNotBlank() && !title.contains(it, ignoreCase = true) },
+                versionTransition?.takeIf { it.isNotBlank() },
                 publishedDate?.takeIf { it.isNotBlank() },
                 apkSizeText?.takeIf { it.isNotBlank() },
             )
         }
     val scrollState = rememberScrollState()
     val isDownloading = downloadStatus is UpdateUtil.DownloadStatus.Progress
+    val sheetState =
+        rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { !isDownloading },
+        )
+    val recessedSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
 
-    AlertDialog(
+    SealModalBottomSheet(
         onDismissRequest = { if (!isDownloading) onDismissRequest() },
-        icon = { Icon(Icons.Outlined.NewReleases, contentDescription = null) },
-        title = {
-            Column(
+        sheetState = sheetState,
+        contentPadding = PaddingValues(horizontal = 20.dp),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !isDownloading),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = title, textAlign = TextAlign.Center)
-                if (metaItems.isNotEmpty()) {
-                    Text(
-                        text = metaItems.joinToString("  \u00B7  "),
-                        style =
-                            MaterialTheme.typography.labelMedium.copy(
-                                fontFeatureSettings = "tnum"
-                            ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            if (!isUpdateAvailable) {
-                Button(onClick = onDismissRequest) {
-                    Text(text = stringResource(R.string.close), maxLines = 1)
-                }
-            } else {
-                Button(
-                    onClick = onConfirmUpdate,
-                    enabled = !isDownloading,
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    val label =
-                        when (downloadStatus) {
-                            is UpdateUtil.DownloadStatus.Progress ->
-                                if (downloadStatus.percent >= 0) "${downloadStatus.percent}%"
-                                else stringResource(R.string.update)
-
-                            is UpdateUtil.DownloadStatus.Finished ->
-                                stringResource(R.string.install)
-
-                            UpdateUtil.DownloadStatus.NotYet ->
-                                stringResource(R.string.update)
-                        }
-                    Text(
-                        text = label,
-                        style =
-                            MaterialTheme.typography.labelLarge.copy(
-                                fontFeatureSettings = "tnum"
-                            ),
-                        maxLines = 1,
-                    )
-                }
-            }
-        },
-        dismissButton =
-            if (isUpdateAvailable) {
-                {
-                    OutlinedButton(onClick = onDismissRequest) {
-                        Text(text = stringResource(id = R.string.dismiss), maxLines = 1)
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
-            } else {
-                null
-            },
-        text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Box(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = headerTitle,
+                            style =
+                                MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (versionBadge != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            ) {
+                                Text(
+                                    text = versionBadge,
+                                    style =
+                                        MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (metaItems.isNotEmpty()) {
+                        Text(
+                            text = metaItems.joinToString("  \u00B7  "),
+                            style =
+                                MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = recessedSurfaceColor,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 320.dp)) {
                     SelectionContainer {
                         Column(
                             modifier =
                                 Modifier.fillMaxWidth()
                                     .verticalScroll(scrollState)
-                                    .padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (parsedBlocks.isEmpty()) {
                                 Text(
@@ -283,9 +337,16 @@ fun UpdateDialogImpl(
                     }
 
                     if (scrollState.canScrollBackward) {
-                        HorizontalDivider(
-                            modifier = Modifier.align(Alignment.TopCenter),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        Box(
+                            modifier =
+                                Modifier.align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(20.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(recessedSurfaceColor, Color.Transparent)
+                                        )
+                                    )
                         )
                     }
 
@@ -294,80 +355,143 @@ fun UpdateDialogImpl(
                             modifier =
                                 Modifier.align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .height(24.dp)
+                                    .height(32.dp)
                                     .background(
                                         Brush.verticalGradient(
-                                            colors =
-                                                listOf(
-                                                    Color.Transparent,
-                                                    AlertDialogDefaults.containerColor,
-                                                )
+                                            colors = listOf(Color.Transparent, recessedSurfaceColor)
                                         )
                                     )
                         )
-                        HorizontalDivider(
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        )
-                    }
-                }
-
-                if (downloadStatus is UpdateUtil.DownloadStatus.Progress) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.downloading_update),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (downloadStatus.percent >= 0) {
-                                Text(
-                                    text = "${downloadStatus.percent}%",
-                                    style =
-                                        MaterialTheme.typography.labelMedium.copy(
-                                            fontFeatureSettings = "tnum",
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        if (downloadStatus.percent >= 0) {
-                            LinearProgressIndicator(
-                                progress = { (downloadStatus.percent / 100f).coerceIn(0f, 1f) },
-                                modifier =
-                                    Modifier.fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier =
-                                    Modifier.fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                            )
-                        }
                     }
                 }
             }
-        },
-    )
+
+            AnimatedVisibility(visible = isDownloading) {
+                val progressStatus = downloadStatus as? UpdateUtil.DownloadStatus.Progress
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.downloading_update),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (progressStatus != null && progressStatus.percent >= 0) {
+                            Text(
+                                text = "${progressStatus.percent}%",
+                                style =
+                                    MaterialTheme.typography.labelMedium.copy(
+                                        fontFeatureSettings = "tnum",
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (progressStatus != null && progressStatus.percent >= 0) {
+                        LinearProgressIndicator(
+                            progress = { (progressStatus.percent / 100f).coerceIn(0f, 1f) },
+                            modifier =
+                                Modifier.fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier =
+                                Modifier.fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        )
+                    }
+                }
+            }
+
+            if (!isUpdateAvailable) {
+                FilledTonalButton(
+                    onClick = onDismissRequest,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(text = stringResource(R.string.close), maxLines = 1)
+                }
+            } else {
+                val confirmLabel =
+                    when (downloadStatus) {
+                        is UpdateUtil.DownloadStatus.Progress ->
+                            if (downloadStatus.percent >= 0) "${downloadStatus.percent}%"
+                            else stringResource(R.string.update)
+
+                        is UpdateUtil.DownloadStatus.Finished -> stringResource(R.string.install)
+
+                        UpdateUtil.DownloadStatus.NotYet -> stringResource(R.string.update)
+                    }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onDismissRequest,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(text = stringResource(id = R.string.dismiss), maxLines = 1)
+                    }
+                    Button(
+                        onClick = onConfirmUpdate,
+                        enabled = !isDownloading,
+                        modifier = Modifier.weight(1.4f).height(46.dp),
+                    ) {
+                        when (downloadStatus) {
+                            is UpdateUtil.DownloadStatus.Finished -> {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+
+                            UpdateUtil.DownloadStatus.NotYet -> {
+                                Icon(
+                                    imageVector = Icons.Outlined.FileDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+
+                            is UpdateUtil.DownloadStatus.Progress -> Unit
+                        }
+                        Text(
+                            text = confirmLabel,
+                            style =
+                                MaterialTheme.typography.labelLarge.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun ReleaseNotesContent(blocks: List<ReleaseNoteBlock>) {
     val bodyStyle =
         MaterialTheme.typography.bodyMedium.copy(
-            lineHeight = 20.sp,
+            lineHeight = 21.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     val boldColor = MaterialTheme.colorScheme.onSurface
@@ -383,7 +507,7 @@ private fun ReleaseNotesContent(blocks: List<ReleaseNoteBlock>) {
                     if (isPrimaryGroup) {
                         MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     } else {
-                        MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                     }
                 val headingColor =
                     if (isPrimaryGroup) MaterialTheme.colorScheme.onSurface
@@ -401,8 +525,8 @@ private fun ReleaseNotesContent(blocks: List<ReleaseNoteBlock>) {
                     color = headingColor,
                     modifier =
                         Modifier.padding(
-                            top = if (index > 0) 10.dp else 0.dp,
-                            bottom = 2.dp,
+                            top = if (index > 0) 6.dp else 0.dp,
+                            bottom = 0.dp,
                         ),
                 )
             }
@@ -411,18 +535,15 @@ private fun ReleaseNotesContent(blocks: List<ReleaseNoteBlock>) {
                 Row(
                     modifier =
                         Modifier.fillMaxWidth()
-                            .padding(
-                                start = if (block.indentLevel > 0) 14.dp else 0.dp,
-                                top = 1.dp,
-                                bottom = 1.dp,
-                            ),
+                            .padding(start = if (block.indentLevel > 0) 14.dp else 0.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = "\u2022",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(end = 8.dp),
+                    Box(
+                        modifier =
+                            Modifier.padding(top = 8.dp, end = 10.dp)
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
                     )
                     Text(
                         text =
@@ -455,8 +576,8 @@ private fun ReleaseNotesContent(blocks: List<ReleaseNoteBlock>) {
 
             ReleaseNoteBlock.Divider -> {
                 HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                 )
             }
         }
@@ -489,12 +610,12 @@ private fun buildStyledSpans(
                 withStyle(
                     SpanStyle(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         background = codeBackground,
                         color = codeTextColor,
                     )
                 ) {
-                    append("\u00A0${span.text}\u00A0")
+                    append("\u2009${span.text}\u2009")
                 }
             }
 
@@ -542,18 +663,17 @@ private fun Preview() {
     SealTheme {
         UpdateDialogImpl(
             onDismissRequest = { downloading = false },
-            title = "Seal Plus v3.4.0",
-            versionTag = "v3.4.0",
-            publishedDate = "8 Dec 2026",
-            apkSizeText = "67.2 MB",
+            title = "Seal Plus v3.6.2",
+            versionTag = "v3.6.2",
+            currentVersionName = "3.6.1",
+            publishedDate = "25 Des 2026",
+            apkSizeText = "59.7 MB",
             onConfirmUpdate = { downloading = true },
             releaseNote =
                 """
-                ## What's New in v3.4.0
-
-                ### TikTok Photo / Slideshow Support
-                - **Photo Picker & Lightbox**: Pick individual slides with **Select all** and optional **MP3 audio** ([Seal #2331](https://github.com/JunkFood02/Seal/issues/2331)).
-                - **Queue Fallback**: Queued links save slides to `Downloads/SealPlus/Photos`.
+                ### What's New
+                - **Bottom Sheet Update Prompt**: Cleaner header with version badge, recessed release notes card, smooth scroll fade, and full-width action buttons.
+                - **Readable Release Notes**: Better spacing, aligned bullets, and clearer inline code highlights.
                 """.trimIndent(),
             downloadStatus = status,
         )

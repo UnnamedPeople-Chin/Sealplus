@@ -5,6 +5,12 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.2] - 2026-12-25
+
+### ✨ UI Polish
+- **Modal Bottom Sheet Update Prompt**: Redesigned the in-app update dialog as a Material 3 bottom sheet matching Seal Plus download sheets, with a tonal icon badge, version transition metadata (`vOld → vNew`), a recessed release-notes card with smooth scroll fade, animated download progress, and balanced full-width action buttons.
+- **Cleaner Release Notes Typography**: Improved spacing, aligned circular bullet markers, and clearer inline code contrast inside the changelog card.
+
 ## [3.6.1] - 2026-12-25
 
 ### 🐛 Bug Fixes

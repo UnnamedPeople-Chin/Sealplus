@@ -447,6 +447,14 @@ class IssueFixesTest {
         assertEquals("512 KB", ReleaseNotesParser.formatApkSize(524_288L))
         assertNull(ReleaseNotesParser.formatApkSize(0L))
         assertNull(ReleaseNotesParser.formatApkSize(null))
+
+        assertEquals("v3.6.1 \u2192 v3.6.2", ReleaseNotesParser.formatVersionTransition("3.6.1", "v3.6.2"))
+        assertNull(ReleaseNotesParser.formatVersionTransition("3.6.2", "v3.6.2"))
+        assertNull(ReleaseNotesParser.formatVersionTransition(null, "v3.6.2"))
+
+        assertEquals("Seal Plus" to "v3.6.2", ReleaseNotesParser.splitHeaderTitleAndBadge("Seal Plus v3.6.2", "v3.6.2"))
+        assertEquals("Release Notes Polish" to "v3.4.1", ReleaseNotesParser.splitHeaderTitleAndBadge("Release Notes Polish", "v3.4.1"))
+        assertEquals("v3.6.2" to null, ReleaseNotesParser.splitHeaderTitleAndBadge("v3.6.2", "v3.6.2"))
     }
 
     @Test

@@ -331,4 +331,33 @@ object ReleaseNotesParser {
             String.format(Locale.US, "%.1f MB", bytes / oneMb)
         }
     }
+
+    fun formatVersionTransition(currentVersionName: String?, targetTagName: String?): String? {
+        val current =
+            currentVersionName?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf {
+                it.isNotEmpty()
+            } ?: return null
+        val target =
+            targetTagName?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf {
+                it.isNotEmpty()
+            } ?: return null
+        if (current.equals(target, ignoreCase = true)) return null
+        return "v$current \u2192 v$target"
+    }
+
+    fun splitHeaderTitleAndBadge(title: String, versionTag: String?): Pair<String, String?> {
+        val cleanTitle = title.trim()
+        val tag = versionTag?.trim()?.takeIf { it.isNotEmpty() } ?: return cleanTitle to null
+        val bareTag = tag.removePrefix("v").removePrefix("V")
+        val normalizedTag = "v$bareTag"
+        if (cleanTitle.equals(tag, ignoreCase = true) || cleanTitle.equals(bareTag, ignoreCase = true)) {
+            return normalizedTag to null
+        }
+        val stripped =
+            cleanTitle
+                .replace(Regex("""(?i)\s+v?${Regex.escape(bareTag)}\b"""), "")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        return (stripped ?: cleanTitle) to normalizedTag
+    }
 }
