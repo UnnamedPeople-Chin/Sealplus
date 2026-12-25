@@ -191,23 +191,19 @@ fun UpdatePage(onNavigateBack: () -> Unit) {
                             if (!isCheckingUpdate) {
                                 scope.launch {
                                     isCheckingUpdate = true
-                                    runCatching {
-                                            withContext(Dispatchers.IO) {
-                                                UpdateUtil.checkForUpdate()?.let {
-                                                    release = it
-                                                    isUpdateAvailable = true
-                                                    showUpdateDialog = true
-                                                }
-                                                    ?: App.applicationScope.launch(Dispatchers.Main) {
-                                                        context.makeToast(R.string.app_up_to_date)
-                                                    }
+                                    runCatching { UpdateUtil.checkForUpdate(context) }
+                                        .onSuccess { latest ->
+                                            if (latest != null) {
+                                                release = latest
+                                                isUpdateAvailable = true
+                                                showUpdateDialog = true
+                                            } else {
+                                                context.makeToast(R.string.app_up_to_date)
                                             }
                                         }
                                         .onFailure {
                                             it.printStackTrace()
-                                            App.applicationScope.launch(Dispatchers.Main) {
-                                                context.makeToast(R.string.app_update_failed)
-                                            }
+                                            context.makeToast(R.string.app_update_failed)
                                         }
                                     isCheckingUpdate = false
                                 }

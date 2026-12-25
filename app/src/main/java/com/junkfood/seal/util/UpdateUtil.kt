@@ -122,14 +122,21 @@ object UpdateUtil {
     fun isUpdateAvailable(release: Release, context: Context = App.context): Boolean =
         context.getCurrentVersion() < release.resolveVersion()
 
+    internal fun resolveUpdateCandidate(currentVersion: Version, latestRelease: Release): Release? =
+        if (currentVersion < latestRelease.resolveVersion()) latestRelease else null
+
+    internal fun resolveApkDirectory(externalFilesDir: File?, cacheDir: File): File {
+        val apkDir = externalFilesDir ?: File(cacheDir, "apk")
+        if (!apkDir.exists()) apkDir.mkdirs()
+        return apkDir
+    }
+
     suspend fun checkForUpdate(context: Context = App.context): Release? =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val currentVersion = context.getCurrentVersion()
-                val latestRelease = getLatestRelease()
-                val latestVersion = latestRelease.resolveVersion()
-                if (currentVersion < latestVersion) latestRelease else null
-            }.getOrNull()
+            resolveUpdateCandidate(
+                currentVersion = context.getCurrentVersion(),
+                latestRelease = getLatestRelease(),
+            )
         }
 
     private fun Context.getCurrentVersion(): Version =
@@ -142,14 +149,17 @@ object UpdateUtil {
             packageManager.getPackageInfo(packageName, 0).versionName.toVersion()
         }
 
-    private fun Context.getLatestApk() = File(getExternalFilesDir("apk"), "latest.apk")
+    private fun Context.getLatestApk(): File =
+        File(resolveApkDirectory(getExternalFilesDir("apk"), cacheDir), "latest.apk")
 
     fun installLatestApk(context: Context = App.context) =
         context.run {
             kotlin
                 .runCatching {
+                    val apkFile = getLatestApk()
+                    require(apkFile.exists()) { "Downloaded APK not found" }
                     val contentUri =
-                        FileProvider.getUriForFile(this, getFileProvider(), getLatestApk())
+                        FileProvider.getUriForFile(this, getFileProvider(), apkFile)
                     val intent =
                         Intent(Intent.ACTION_VIEW).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

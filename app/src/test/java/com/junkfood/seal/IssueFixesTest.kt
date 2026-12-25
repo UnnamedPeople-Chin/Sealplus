@@ -656,4 +656,33 @@ class IssueFixesTest {
         assertFalse(ThumbnailUtil.isJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte())))
         assertFalse(ThumbnailUtil.isJpeg(ByteArray(0)))
     }
+
+    @Test
+    fun updaterFixes_candidateResolutionAndApkDirectoryFallback() {
+        val current = UpdateUtil.Version.Stable(3, 6, 0)
+        val newerRelease = UpdateUtil.Release(tagName = "v3.6.1", name = "Seal Plus v3.6.1")
+        val sameRelease = UpdateUtil.Release(tagName = "v3.6.0", name = "Seal Plus v3.6.0")
+        val olderRelease = UpdateUtil.Release(tagName = "v3.5.1", name = "Seal Plus v3.5.1")
+
+        assertEquals(newerRelease, UpdateUtil.resolveUpdateCandidate(current, newerRelease))
+        assertNull(UpdateUtil.resolveUpdateCandidate(current, sameRelease))
+        assertNull(UpdateUtil.resolveUpdateCandidate(current, olderRelease))
+
+        val tempRoot =
+            File(System.getProperty("java.io.tmpdir"), "sealplus-updater-test-${System.nanoTime()}")
+        try {
+            val externalDir = File(tempRoot, "ext/apk")
+            val cacheDir = File(tempRoot, "cache")
+
+            val resolvedExternal = UpdateUtil.resolveApkDirectory(externalDir, cacheDir)
+            assertEquals(externalDir, resolvedExternal)
+            assertTrue(resolvedExternal.exists() && resolvedExternal.isDirectory)
+
+            val resolvedFallback = UpdateUtil.resolveApkDirectory(null, cacheDir)
+            assertEquals(File(cacheDir, "apk"), resolvedFallback)
+            assertTrue(resolvedFallback.exists() && resolvedFallback.isDirectory)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

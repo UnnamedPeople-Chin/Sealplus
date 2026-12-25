@@ -1,6 +1,5 @@
 package com.junkfood.seal.ui.page
 
-import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -62,7 +61,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.junkfood.seal.App
 import com.junkfood.seal.R
 import com.junkfood.seal.ui.theme.SealTheme
 import com.junkfood.seal.util.ReleaseNoteBlock
@@ -70,7 +68,6 @@ import com.junkfood.seal.util.ReleaseNoteSpan
 import com.junkfood.seal.util.ReleaseNotesParser
 import com.junkfood.seal.util.UpdateUtil
 import com.junkfood.seal.util.makeToast
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,33 +89,25 @@ fun UpdateDialog(
 
     val settingsLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            UpdateUtil.installLatestApk(context)
-        }
-    val permissionLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) {
+            if (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    context.packageManager.canRequestPackageInstalls()
+            ) {
                 UpdateUtil.installLatestApk(context)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (!context.packageManager.canRequestPackageInstalls()) {
-                    settingsLauncher.launch(
-                        Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${context.packageName}"),
-                        )
-                    )
-                } else {
-                    UpdateUtil.installLatestApk(context)
-                }
             }
         }
 
     fun triggerInstall() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                permissionLauncher.launch(Manifest.permission.REQUEST_INSTALL_PACKAGES)
-            } else {
-                UpdateUtil.installLatestApk(context)
-            }
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+        ) {
+            settingsLauncher.launch(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                )
+            )
         } else {
             UpdateUtil.installLatestApk(context)
         }
@@ -151,7 +140,7 @@ fun UpdateDialog(
                 UpdateUtil.DownloadStatus.NotYet -> {
                     updateJob?.cancel()
                     updateJob =
-                        scope.launch(Dispatchers.IO) {
+                        scope.launch {
                             runCatching {
                                     UpdateUtil.downloadApk(context = context, release = release)
                                         .collect { status ->
@@ -165,9 +154,7 @@ fun UpdateDialog(
                                     if (th is kotlinx.coroutines.CancellationException) throw th
                                     th.printStackTrace()
                                     currentDownloadStatus = UpdateUtil.DownloadStatus.NotYet
-                                    App.applicationScope.launch(Dispatchers.Main) {
-                                        context.makeToast(R.string.app_update_failed)
-                                    }
+                                    context.makeToast(R.string.app_update_failed)
                                 }
                         }
                 }

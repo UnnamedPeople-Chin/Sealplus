@@ -5,6 +5,13 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.1] - 2026-12-25
+
+### 🐛 Bug Fixes
+- **Reachable Manual Update Page**: Wired the **Auto update** card in Settings → About to open `UpdatePage` (with a trailing chevron and divider before the toggle), making manual **Check for updates**, **Release notes**, and update channel settings accessible again.
+- **Reliable In-App Install Flow**: Dispatch `UpdateDialog` downloads, install triggers, and toasts on the main thread; open `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` directly on Android 8+ instead of going through `RequestPermission`; verify `canRequestPackageInstalls()` before launching the installer on return from Settings.
+- **Updater State & Storage Hardening**: Replaced split dialog visibility/release state in `AppUpdater` with a single nullable release state so Activity recreation cannot open an empty dialog; propagate `checkForUpdate()` failures cleanly so network errors show an update-failed toast instead of "App is up to date"; declare `<external-files-path>` in `provider_paths.xml` with `cacheDir/apk` fallback and directory creation.
+
 ## [3.6.0] - 2026-12-25
 
 ### 🔄 Upstream v3.2.0 Sync & Improvements

@@ -5,17 +5,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.junkfood.seal.util.PreferenceUtil
 import com.junkfood.seal.util.UpdateUtil
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 fun AppUpdater() {
-    var showUpdateDialog by rememberSaveable { mutableStateOf(false) }
-    var release by remember { mutableStateOf(UpdateUtil.Release()) }
+    var pendingRelease by remember { mutableStateOf<UpdateUtil.Release?>(null) }
 
     LaunchedEffect(Unit) {
         if (
@@ -23,20 +19,18 @@ fun AppUpdater() {
         ) {
             return@LaunchedEffect
         }
-        withContext(Dispatchers.IO) {
-            runCatching {
-                    UpdateUtil.checkForUpdate()?.let {
-                        release = it
-                        showUpdateDialog = true
-                    }
+        runCatching { UpdateUtil.checkForUpdate() }
+            .onSuccess { latest ->
+                if (latest != null) {
+                    pendingRelease = latest
                 }
-                .onFailure { it.printStackTrace() }
-        }
+            }
+            .onFailure { it.printStackTrace() }
     }
 
-    if (showUpdateDialog) {
+    pendingRelease?.let { release ->
         UpdateDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = { pendingRelease = null },
             release = release,
             isUpdateAvailable = true,
         )
