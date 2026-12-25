@@ -14,6 +14,8 @@ import com.junkfood.seal.App.Companion.isFDroidBuild
 import com.junkfood.seal.R
 import com.junkfood.seal.database.objects.CommandTemplate
 import com.junkfood.seal.download.Task
+import com.junkfood.seal.download.decodeTaskList
+import com.junkfood.seal.download.encodeTaskList
 import com.junkfood.seal.ui.theme.DEFAULT_SEED_COLOR
 import com.junkfood.seal.util.PreferenceUtil.getInt
 import com.kyant.monet.PaletteStyle
@@ -27,8 +29,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 
 const val CUSTOM_COMMAND = "custom_command"
 const val CONCURRENT = "concurrent_fragments"
@@ -316,10 +316,6 @@ fun String.getStringDefault() = StringPreferenceDefaults.getOrElse(this) { "" }
 
 object PreferenceUtil {
     private val kv: MMKV = MMKV.defaultMMKV()
-    private val json = Json {
-        ignoreUnknownKeys = true
-        allowStructuredMapKeys = true
-    }
 
     fun String.getInt(default: Int = IntPreferenceDefaults.getOrElse(this) { 0 }): Int =
         kv.decodeInt(this, default)
@@ -560,17 +556,12 @@ object PreferenceUtil {
         }
     }
 
-    fun encodeTaskListBackup(map: Map<Task, Task.State>) =
-        runCatching { json.encodeToString<Map<Task, Task.State>>(map) }
-            .onSuccess { kv.encode(TASK_LIST, it) }
-            .onFailure { it.printStackTrace() }
+    fun encodeTaskListBackup(map: Map<Task, Task.State>) {
+        kv.encode(TASK_LIST, encodeTaskList(map))
+    }
 
     fun decodeTaskListBackup(): Map<Task, Task.State> =
-        runCatching {
-                kv.decodeString(TASK_LIST)?.let { json.decodeFromString<Map<Task, Task.State>>(it) }
-            }
-            .onFailure { it.printStackTrace() }
-            .getOrNull() ?: emptyMap()
+        kv.decodeString(TASK_LIST)?.let(::decodeTaskList).orEmpty()
 
     fun getSavedLinks(): Set<String> = kv.decodeStringSet(SAVED_LINKS) ?: emptySet()
 

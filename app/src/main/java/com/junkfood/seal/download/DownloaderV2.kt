@@ -179,7 +179,7 @@ class DownloaderV2Impl(private val appContext: Context) : DownloaderV2, KoinComp
         private const val WEBPAGE_FORBIDDEN_MARKER = "Unable to download webpage: HTTP Error 403"
         private val NETWORK_ERROR_KEYWORDS = listOf(
             "Unable to connect", "Connection reset", "timed out", "connect timed out",
-            "Read timed out", "HTTP Error 5", "HTTP Error 429", "Network is unreachable",
+            "Read timed out", "HTTP Error 5", "Network is unreachable",
             "nodename nor servname", "Failed to establish", "RemoteDisconnected", "SSLError",
             "Connection aborted", "Connection refused", "Connection broken", "Broken pipe",
             "NameResolutionError", "Temporary failure in name resolution", "Failed to resolve",

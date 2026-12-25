@@ -269,7 +269,7 @@ object DownloadUtil {
     private const val PLAYLIST_TITLE_SUBDIRECTORY_PREFIX = "%(playlist)s/"
 
     private const val CROP_ARTWORK_PPA =
-        """ThumbnailsConvertor+ffmpeg_o:-vf "crop='if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'""""
+        """ThumbnailsConvertor+ffmpeg_o:-vf "crop='min(iw,ih)':'min(iw,ih)'""""
 
     private const val SHORTLINK_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -1292,10 +1292,12 @@ object DownloadUtil {
                 if (embedMetadata) {
                     addOption("--embed-metadata")
                     addOption("--embed-thumbnail")
-                    addOption("--convert-thumbnails", "jpg")
-
                     if (cropArtwork) {
+                        // Cropping runs during thumbnail conversion, so force already-JPG thumbnails through conversion too.
+                        addOption("--convert-thumbnails", "jpg>png/jpg")
                         addOption("--ppa", CROP_ARTWORK_PPA)
+                    } else {
+                        addOption("--convert-thumbnails", "jpg")
                     }
                 }
                 addOption("--parse-metadata", "%(release_year,upload_date)s:%(meta_date)s")

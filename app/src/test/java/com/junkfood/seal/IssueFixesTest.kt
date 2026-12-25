@@ -1,12 +1,16 @@
 package com.junkfood.seal
 
+import com.junkfood.seal.download.Task
 import com.junkfood.seal.download.TaskFactory
+import com.junkfood.seal.download.decodeTaskList
+import com.junkfood.seal.download.encodeTaskList
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.FileUtil
 import com.junkfood.seal.util.Format
 import com.junkfood.seal.util.ReleaseNoteBlock
 import com.junkfood.seal.util.ReleaseNoteSpan
 import com.junkfood.seal.util.ReleaseNotesParser
+import com.junkfood.seal.util.ThumbnailUtil
 import com.junkfood.seal.util.TikTokPhotoPost
 import com.junkfood.seal.util.TikTokPhotoUtil
 import com.junkfood.seal.util.UpdateUtil
@@ -602,5 +606,54 @@ class IssueFixesTest {
         } finally {
             Locale.setDefault(previousLocale)
         }
+    }
+
+    @Test
+    fun upstreamSyncHelpers_taskBackupResilienceAndThumbnailJpegDetection() {
+        val task1 =
+            Task(
+                url = "https://example.com/v1",
+                preferences = DownloadUtil.DownloadPreferences.EMPTY,
+                id = "task-1",
+            )
+        val state1 =
+            Task.State(
+                downloadState = Task.DownloadState.Idle,
+                videoInfo = null,
+                viewState = Task.ViewState(url = "https://example.com/v1", title = "First"),
+            )
+        val task2 =
+            Task(
+                url = "https://example.com/v2",
+                preferences = DownloadUtil.DownloadPreferences.EMPTY,
+                id = "task-2",
+            )
+        val state2 =
+            Task.State(
+                downloadState = Task.DownloadState.ReadyWithInfo,
+                videoInfo = null,
+                viewState = Task.ViewState(url = "https://example.com/v2", title = "Second"),
+            )
+
+        val encoded = encodeTaskList(linkedMapOf(task1 to state1, task2 to state2))
+        val decoded = decodeTaskList(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("First", decoded[task1]?.viewState?.title)
+        assertEquals("Second", decoded[task2]?.viewState?.title)
+
+        // Inject a malformed pair into the serialized array and confirm valid entries survive
+        val withCorruptEntry =
+            encoded.removeSuffix("]") + """,{"bad":true},{"bad":true}]"""
+        val recovered = decodeTaskList(withCorruptEntry)
+        assertEquals(2, recovered.size)
+        assertEquals("First", recovered[task1]?.viewState?.title)
+        assertEquals("Second", recovered[task2]?.viewState?.title)
+
+        // JPEG magic byte detection for Original-quality JPG passthrough
+        assertTrue(ThumbnailUtil.isJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())))
+        assertFalse(ThumbnailUtil.isJpeg("RIFF1234WEBP".toByteArray(Charsets.US_ASCII)))
+        assertFalse(ThumbnailUtil.isJpeg(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)))
+        assertFalse(ThumbnailUtil.isJpeg(byteArrayOf(0xFF.toByte(), 0xD8.toByte())))
+        assertFalse(ThumbnailUtil.isJpeg(ByteArray(0)))
     }
 }

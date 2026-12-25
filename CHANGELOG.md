@@ -5,6 +5,14 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.0] - 2026-12-25
+
+### 🔄 Upstream v3.2.0 Sync & Improvements
+- **FFmpeg 9.0.2 for 16 KB Page-Size Devices**: Bundled `ytdlnis_packages.ffmpeg:9.0.2` alongside Python 3.14.8 so `libffmpeg.so` and `libffprobe.so` work cleanly on newer Android devices with 16 KB memory pages.
+- **Crop Artwork & Thumbnail Format Fixes**: Force already-JPG audio thumbnails through `ThumbnailsConvertor` (`jpg>png/jpg`) using `min(iw,ih)` crop so square artwork cropping is never skipped, and verify JPEG magic bytes (`FF D8`) in `ThumbnailUtil` so WebP thumbnails requested as Original JPG are properly converted.
+- **Per-Entry Queue Backup Resilience**: Replaced all-or-nothing download queue serialization with per-entry JSON array encoding/decoding (`TaskBackup`), preventing a single corrupted entry from dropping the entire unfinished queue.
+- **Avoid Retrying HTTP 429 at Task Level**: Removed `HTTP Error 429` from task-level auto-retries so rate-limited hosts are handled cleanly by `yt-dlp`'s exponential backoff instead of triggering stricter bans.
+
 ## [3.5.1] - 2026-12-19
 
 ### 🐛 Bug Fixes

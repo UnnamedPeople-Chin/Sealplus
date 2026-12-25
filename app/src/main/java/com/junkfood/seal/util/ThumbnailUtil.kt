@@ -124,7 +124,11 @@ object ThumbnailUtil {
         quality: ThumbnailQuality,
     ): Result<ByteArray> = withContext(Dispatchers.Default) {
         runCatching {
-            if (format == ThumbnailFormat.JPG && quality == ThumbnailQuality.ORIGINAL) {
+            if (
+                format == ThumbnailFormat.JPG &&
+                    quality == ThumbnailQuality.ORIGINAL &&
+                    isJpeg(sourceBytes)
+            ) {
                 return@runCatching sourceBytes
             }
             val bitmap = BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size)
@@ -156,6 +160,10 @@ object ThumbnailUtil {
             }
         }
     }
+
+    /** Every JPEG file starts with magic bytes FF D8. */
+    internal fun isJpeg(bytes: ByteArray): Boolean =
+        bytes.size > 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
 
     /**
      * Writes [bytes] into `Downloads/SealPlus/Thumbnails/<fileName>.<ext>`, auto-numbering if a

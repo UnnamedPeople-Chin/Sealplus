@@ -45,7 +45,7 @@ android {
         applicationId = "com.maheshtechnicals.sealplus"
         minSdk = 24
         targetSdk = 37
-        versionCode = 305_010_400
+        versionCode = 306_000_400
         check(versionCode == currentVersionCode)
 
         versionName = baseVersionName
@@ -134,7 +134,15 @@ android {
         jniLibs {
             useLegacyPackaging = true
             keepDebugSymbols += "**/*.so"
-            pickFirsts += setOf("**/libpython.so", "**/libpython.zip.so")
+            pickFirsts +=
+                setOf(
+                    "**/libpython.so",
+                    "**/libpython.zip.so",
+                    "**/libqjs.so",
+                    "**/libffmpeg.so",
+                    "**/libffmpeg.zip.so",
+                    "**/libffprobe.so",
+                )
         }
     }
     androidResources { generateLocaleConfig = true }
@@ -176,7 +184,9 @@ dependencies {
 
     implementation(libs.okhttp)
 
+    // Keep ytdlnis packages above youtubedlAndroid so pickFirsts selects the newer 16 KB-ready binaries.
     implementation(libs.ytdlnis.packages.python)
+    implementation(libs.ytdlnis.packages.ffmpeg)
     implementation(libs.bundles.youtubedlAndroid)
 
     implementation(libs.mmkv)
