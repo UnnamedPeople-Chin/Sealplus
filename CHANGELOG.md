@@ -5,6 +5,11 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.3] - 2026-12-25
+
+### 🐛 Bug Fixes
+- **Rate-Limit-Proof In-App Auto-Updater**: Added `ETag` (`If-None-Match`) caching on GitHub release checks so unchanged checks consume zero API quota, added an automatic fallback to GitHub's `releases.atom` feed and `expanded_assets` page whenever `api.github.com` returns HTTP `403`/`429`/`5xx` on shared ISP/CGNAT IPs, and stopped startup metadata checks from being skipped by metered-network or Private DNS validation delays.
+
 ## [3.6.2] - 2026-12-25
 
 ### ✨ UI Polish

@@ -11,10 +11,13 @@ import com.junkfood.seal.App.Companion.context
 import com.junkfood.seal.R
 import com.junkfood.seal.util.FileUtil.getFileProvider
 import com.junkfood.seal.util.PreferenceUtil.getInt
+import com.junkfood.seal.util.PreferenceUtil.getString
 import com.junkfood.seal.util.PreferenceUtil.updateLong
 import com.yausername.youtubedl_android.YoutubeDL
 import java.io.File
 import java.io.IOException
+import java.net.URLDecoder
+import java.util.Locale
 import java.util.regex.Pattern
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +43,14 @@ object UpdateUtil {
     private const val X86 = "x86"
     private const val X64 = "x86_64"
     private const val TAG = "UpdateUtil"
+    private const val USER_AGENT = "SealPlus"
+    private const val RELEASES_API_URL =
+        "https://api.github.com/repos/${OWNER}/${REPO}/releases?per_page=15"
+    private const val RELEASES_ATOM_URL = "https://github.com/${OWNER}/${REPO}/releases.atom"
+    private const val EXPANDED_ASSETS_BASE_URL =
+        "https://github.com/${OWNER}/${REPO}/releases/expanded_assets/"
+    private const val RELEASES_ETAG_KEY = "github_releases_etag"
+    private const val RELEASES_CACHE_KEY = "github_releases_cache_json"
 
     private fun getClient(): OkHttpClient {
         return OkHttpClient.Builder()
@@ -48,14 +59,6 @@ object UpdateUtil {
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
-
-    private val requestForLatestRelease =
-        Request.Builder()
-            .url("https://api.github.com/repos/${OWNER}/${REPO}/releases/latest")
-            .build()
-
-    private val requestForReleases =
-        Request.Builder().url("https://api.github.com/repos/${OWNER}/${REPO}/releases").build()
 
     private const val ytdlpNightlyBuildRelease =
         "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest"
@@ -103,21 +106,221 @@ object UpdateUtil {
         } ?: apkAssets.firstOrNull()
     }
 
-    fun getLatestRelease(): Release =
-        getClient().newCall(requestForReleases).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("GitHub releases API HTTP ${response.code}")
-            }
-            val body =
-                response.body ?: throw IOException("Empty response body from releases API")
-            val releaseList = jsonFormat.decodeFromString<List<Release>>(body.string())
-            val stable = UPDATE_CHANNEL.getInt() == STABLE
-            releaseList
-                .asSequence()
-                .filter { it.draft != true }
-                .filter { if (stable) it.resolveVersion() is Version.Stable else true }
-                .maxByOrNull { it.resolveVersion() } ?: throw IOException("No valid release found")
+    internal fun selectLatestRelease(releaseList: List<Release>, stable: Boolean): Release? =
+        releaseList
+            .asSequence()
+            .filter { it.draft != true }
+            .filter { if (stable) it.resolveVersion() is Version.Stable else true }
+            .maxByOrNull { it.resolveVersion() }
+
+    fun getLatestRelease(): Release {
+        val stable = UPDATE_CHANNEL.getInt() == STABLE
+        val cachedEtag = RELEASES_ETAG_KEY.getString()
+        val cachedJson = RELEASES_CACHE_KEY.getString()
+
+        val requestBuilder =
+            Request.Builder()
+                .url(RELEASES_API_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", USER_AGENT)
+        if (cachedEtag.isNotBlank() && cachedJson.isNotBlank()) {
+            requestBuilder.header("If-None-Match", cachedEtag)
         }
+
+        val client = getClient()
+        return client.newCall(requestBuilder.build()).execute().use { response ->
+            when {
+                response.code == 304 && cachedJson.isNotBlank() -> {
+                    val releaseList = jsonFormat.decodeFromString<List<Release>>(cachedJson)
+                    selectLatestRelease(releaseList, stable)
+                        ?: throw IOException("No valid release found")
+                }
+
+                response.isSuccessful -> {
+                    val bodyText =
+                        response.body?.string()
+                            ?: throw IOException("Empty response body from releases API")
+                    val releaseList = jsonFormat.decodeFromString<List<Release>>(bodyText)
+                    response.header("ETag")?.takeIf { it.isNotBlank() }?.let { etag ->
+                        PreferenceUtil.encodeString(RELEASES_ETAG_KEY, etag)
+                        PreferenceUtil.encodeString(RELEASES_CACHE_KEY, bodyText)
+                    }
+                    selectLatestRelease(releaseList, stable)
+                        ?: throw IOException("No valid release found")
+                }
+
+                response.code == 403 || response.code == 429 || response.code >= 500 -> {
+                    Log.w(TAG, "GitHub API unavailable (HTTP ${response.code}); falling back to Atom feed")
+                    getLatestReleaseFromAtomFeed(client = client, stable = stable)
+                }
+
+                else -> throw IOException("GitHub releases API HTTP ${response.code}")
+            }
+        }
+    }
+
+    private fun getLatestReleaseFromAtomFeed(client: OkHttpClient, stable: Boolean): Release {
+        val atomRequest =
+            Request.Builder().url(RELEASES_ATOM_URL).header("User-Agent", USER_AGENT).build()
+        val atomXml =
+            client.newCall(atomRequest).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("GitHub releases Atom feed HTTP ${response.code}")
+                }
+                response.body?.string()
+                    ?: throw IOException("Empty response body from releases Atom feed")
+            }
+
+        val selected =
+            selectLatestRelease(parseReleasesAtom(atomXml), stable)
+                ?: throw IOException("No valid release found in Atom feed")
+        val tag =
+            selected.tagName?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Missing tag in Atom release entry")
+
+        val assetsRequest =
+            Request.Builder()
+                .url("${EXPANDED_ASSETS_BASE_URL}${tag}")
+                .header("User-Agent", USER_AGENT)
+                .build()
+        val assetsHtml =
+            client.newCall(assetsRequest).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("GitHub expanded assets HTTP ${response.code}")
+                }
+                response.body?.string().orEmpty()
+            }
+        val assets = parseExpandedAssetsHtml(assetsHtml)
+        return selected.copy(assets = assets)
+    }
+
+    private val ATOM_ENTRY_REGEX = Regex("""<entry\b[^>]*>(.*?)</entry>""", RegexOption.DOT_MATCHES_ALL)
+    private val ATOM_TAG_HREF_REGEX =
+        Regex("""<link\b[^>]*href="([^"]*/releases/tag/([^"/?#]+))"[^>]*/?>""")
+    private val ATOM_TITLE_REGEX = Regex("""<title\b[^>]*>(.*?)</title>""", RegexOption.DOT_MATCHES_ALL)
+    private val ATOM_UPDATED_REGEX = Regex("""<updated\b[^>]*>(.*?)</updated>""", RegexOption.DOT_MATCHES_ALL)
+    private val ATOM_CONTENT_REGEX = Regex("""<content\b[^>]*>(.*?)</content>""", RegexOption.DOT_MATCHES_ALL)
+    private val HTML_LI_REGEX = Regex("""<li\b[^>]*>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)
+    private val APK_HREF_REGEX =
+        Regex("""href="(/${OWNER}/${REPO}/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+    private val HUMAN_SIZE_REGEX = Regex(""">(\d+(?:\.\d+)?)\s*(Bytes|KB|MB|GB)<""", RegexOption.IGNORE_CASE)
+
+    internal fun parseReleasesAtom(atomXml: String): List<Release> {
+        return ATOM_ENTRY_REGEX.findAll(atomXml)
+            .mapNotNull { match ->
+                val entry = match.groupValues[1]
+                val linkMatch = ATOM_TAG_HREF_REGEX.find(entry) ?: return@mapNotNull null
+                val htmlUrl = unescapeHtmlEntities(linkMatch.groupValues[1])
+                val rawTag =
+                    runCatching { URLDecoder.decode(linkMatch.groupValues[2], "UTF-8") }
+                        .getOrDefault(linkMatch.groupValues[2])
+                val title =
+                    ATOM_TITLE_REGEX.find(entry)?.groupValues?.get(1)?.let(::unescapeHtmlEntities)?.trim()
+                val updated = ATOM_UPDATED_REGEX.find(entry)?.groupValues?.get(1)?.trim()
+                val body =
+                    ATOM_CONTENT_REGEX.find(entry)?.groupValues?.get(1)?.let { content ->
+                        atomHtmlToMarkdown(unescapeHtmlEntities(content))
+                    }
+                Release(
+                    htmlUrl = htmlUrl,
+                    tagName = rawTag,
+                    name = title?.takeIf { it.isNotBlank() } ?: rawTag,
+                    draft = false,
+                    publishedAt = updated,
+                    body = body,
+                )
+            }
+            .toList()
+    }
+
+    internal fun atomHtmlToMarkdown(rawHtml: String): String {
+        if (rawHtml.isBlank()) return ""
+        var text = rawHtml.replace("\r\n", "\n")
+        text =
+            text.replace(Regex("""<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)) {
+                val url = it.groupValues[1].trim()
+                val label = it.groupValues[2].replace(Regex("""<[^>]+>"""), "").trim()
+                if (label.isNotEmpty()) "[$label]($url)" else url
+            }
+        text =
+            text.replace(Regex("""<(?:strong|b)\b[^>]*>(.*?)</(?:strong|b)>""", RegexOption.DOT_MATCHES_ALL)) {
+                "**${it.groupValues[1]}**"
+            }
+        text =
+            text.replace(Regex("""<(?:em|i)\b[^>]*>(.*?)</(?:em|i)>""", RegexOption.DOT_MATCHES_ALL)) {
+                "*${it.groupValues[1]}*"
+            }
+        text =
+            text.replace(Regex("""<code\b[^>]*>(.*?)</code>""", RegexOption.DOT_MATCHES_ALL)) {
+                "`${it.groupValues[1]}`"
+            }
+        text =
+            text.replace(Regex("""<h([1-6])\b[^>]*>(.*?)</h\1>""", RegexOption.DOT_MATCHES_ALL)) {
+                val level = it.groupValues[1].toIntOrNull()?.coerceIn(1, 6) ?: 3
+                "\n${"#".repeat(level)} ${it.groupValues[2].trim()}\n"
+            }
+        text =
+            text.replace(Regex("""<li\b[^>]*>(.*?)</li>""", RegexOption.DOT_MATCHES_ALL)) {
+                "\n- ${it.groupValues[1].trim()}"
+            }
+        text = text.replace(Regex("""<hr\b[^>]*/?>"""), "\n---\n")
+        text = text.replace(Regex("""<br\b[^>]*/?>"""), "\n")
+        text = text.replace(Regex("""</(?:p|ul|ol|div)>"""), "\n")
+        text = text.replace(Regex("""<[^>]+>"""), "")
+        text = unescapeHtmlEntities(text)
+        return text
+            .lines()
+            .map { it.trimEnd() }
+            .joinToString("\n")
+            .replace(Regex("""\n{3,}"""), "\n\n")
+            .trim()
+    }
+
+    internal fun parseExpandedAssetsHtml(html: String): List<AssetsItem> {
+        val items = mutableListOf<AssetsItem>()
+        for (liMatch in HTML_LI_REGEX.findAll(html)) {
+            val block = liMatch.groupValues[1]
+            val hrefMatch = APK_HREF_REGEX.find(block) ?: continue
+            val path = hrefMatch.groupValues[1]
+            val fileName = path.substringAfterLast('/')
+            val sizeBytes =
+                HUMAN_SIZE_REGEX.find(block)?.let { m ->
+                    parseHumanSizeBytes("${m.groupValues[1]} ${m.groupValues[2]}")
+                }
+            items.add(
+                AssetsItem(
+                    name = fileName,
+                    size = sizeBytes,
+                    browserDownloadUrl = "https://github.com$path",
+                )
+            )
+        }
+        return items
+    }
+
+    internal fun parseHumanSizeBytes(sizeText: String): Long? {
+        val parts = sizeText.trim().split(Regex("""\s+"""))
+        if (parts.size != 2) return null
+        val value = parts[0].toDoubleOrNull() ?: return null
+        val multiplier =
+            when (parts[1].uppercase(Locale.US)) {
+                "BYTES" -> 1.0
+                "KB" -> 1024.0
+                "MB" -> 1024.0 * 1024.0
+                "GB" -> 1024.0 * 1024.0 * 1024.0
+                else -> return null
+            }
+        return (value * multiplier).toLong().takeIf { it > 0L }
+    }
+
+    private fun unescapeHtmlEntities(input: String): String =
+        input
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
 
     fun isUpdateAvailable(release: Release, context: Context = App.context): Boolean =
         context.getCurrentVersion() < release.resolveVersion()

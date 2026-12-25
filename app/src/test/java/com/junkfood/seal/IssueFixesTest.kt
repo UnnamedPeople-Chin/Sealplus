@@ -692,5 +692,58 @@ class IssueFixesTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+
+        // Atom feed + expanded assets fallback parsing (used when api.github.com returns HTTP 403/429)
+        val sampleAtom =
+            """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <updated>2026-12-25T07:02:04Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/UnnamedPeople-Chin/Sealplus/releases/tag/v3.6.3-beta.1"/>
+                <title>Seal Plus v3.6.3 Beta</title>
+                <content type="html">&lt;p&gt;Beta build&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <updated>2026-12-25T07:02:04Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/UnnamedPeople-Chin/Sealplus/releases/tag/v3.6.2"/>
+                <title>Seal Plus v3.6.2</title>
+                <content type="html">&lt;h3&gt;UI Polish&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;&lt;strong&gt;Bottom Sheet&lt;/strong&gt;: Cleaner &lt;code&gt;UpdateDialog&lt;/code&gt;.&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;See &lt;a href=&quot;https://github.com/UnnamedPeople-Chin/Sealplus&quot;&gt;repo&lt;/a&gt;&lt;/p&gt;</content>
+              </entry>
+            </feed>
+            """.trimIndent()
+        val parsedReleases = UpdateUtil.parseReleasesAtom(sampleAtom)
+        assertEquals(2, parsedReleases.size)
+        val latestStable = UpdateUtil.selectLatestRelease(parsedReleases, stable = true)
+        assertEquals("v3.6.2", latestStable?.tagName)
+        assertEquals("Seal Plus v3.6.2", latestStable?.name)
+        assertEquals("2026-12-25T07:02:04Z", latestStable?.publishedAt)
+        assertTrue(latestStable?.body?.contains("### UI Polish") == true)
+        assertTrue(latestStable?.body?.contains("- **Bottom Sheet**: Cleaner `UpdateDialog`.") == true)
+        assertTrue(latestStable?.body?.contains("[repo](https://github.com/UnnamedPeople-Chin/Sealplus)") == true)
+        val latestPre = UpdateUtil.selectLatestRelease(parsedReleases, stable = false)
+        assertEquals("v3.6.3-beta.1", latestPre?.tagName)
+
+        val sampleExpandedAssets =
+            """
+            <ul>
+              <li class="Box-row">
+                <a href="/UnnamedPeople-Chin/Sealplus/releases/download/v3.6.2/SealPlus-3.6.2-arm64-v8a.apk">SealPlus-3.6.2-arm64-v8a.apk</a>
+                <span>59.7 MB</span>
+              </li>
+              <li class="Box-row">
+                <a href="/UnnamedPeople-Chin/Sealplus/releases/download/v3.6.2/SealPlus-3.6.2-universal.apk">SealPlus-3.6.2-universal.apk</a>
+                <span>190 MB</span>
+              </li>
+            </ul>
+            """.trimIndent()
+        val parsedAssets = UpdateUtil.parseExpandedAssetsHtml(sampleExpandedAssets)
+        assertEquals(2, parsedAssets.size)
+        assertEquals("SealPlus-3.6.2-arm64-v8a.apk", parsedAssets[0].name)
+        assertEquals(
+            "https://github.com/UnnamedPeople-Chin/Sealplus/releases/download/v3.6.2/SealPlus-3.6.2-arm64-v8a.apk",
+            parsedAssets[0].browserDownloadUrl,
+        )
+        assertEquals("59.7 MB", ReleaseNotesParser.formatApkSize(parsedAssets[0].size))
+        assertEquals(524_288L, UpdateUtil.parseHumanSizeBytes("512 KB"))
     }
 }

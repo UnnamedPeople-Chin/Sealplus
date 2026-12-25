@@ -14,9 +14,7 @@ fun AppUpdater() {
     var pendingRelease by remember { mutableStateOf<UpdateUtil.Release?>(null) }
 
     LaunchedEffect(Unit) {
-        if (
-            !PreferenceUtil.isNetworkAvailableForDownload() || !PreferenceUtil.isAutoUpdateEnabled()
-        ) {
+        if (!PreferenceUtil.isAutoUpdateEnabled()) {
             return@LaunchedEffect
         }
         runCatching { UpdateUtil.checkForUpdate() }
