@@ -519,7 +519,7 @@ class IssueFixesTest {
                 manifest,
             )
 
-            // Single slide with audio
+            // Single slide with audio: explicit stream mapping, fast still-image encode, progress pipe, and hard -t cap alongside -shortest
             val singleAudioCmd =
                 TikTokPhotoUtil.buildFfmpegSlideshowCommand(
                     ffmpegPath = "/lib/libffmpeg.so",
@@ -532,10 +532,35 @@ class IssueFixesTest {
                 )
             assertTrue("-loop" in singleAudioCmd)
             assertTrue("-shortest" in singleAudioCmd)
+            assertTrue("-progress" in singleAudioCmd)
+            assertTrue("pipe:1" in singleAudioCmd)
+            assertTrue("-nostats" in singleAudioCmd)
+            assertTrue("0:v:0" in singleAudioCmd)
+            assertTrue("1:a:0" in singleAudioCmd)
+            assertTrue("21.000" in singleAudioCmd)
+            assertTrue("fps=5,format=yuv420p" in singleAudioCmd)
+            assertTrue("ultrafast" in singleAudioCmd)
+            assertFalse("fps=30,format=yuv420p" in singleAudioCmd)
             assertTrue("libx264" in singleAudioCmd)
             assertTrue("aac" in singleAudioCmd)
             assertTrue("+faststart" in singleAudioCmd)
             assertFalse("-an" in singleAudioCmd)
+
+            // Single slide with audio of unknown duration: still maps streams & relies on -shortest without crashing
+            val singleUnknownDurCmd =
+                TikTokPhotoUtil.buildFfmpegSlideshowCommand(
+                    ffmpegPath = "/lib/libffmpeg.so",
+                    slideFiles = listOf(slide1),
+                    concatFile = null,
+                    audioFile = audio,
+                    audioDurationSeconds = null,
+                    perSlideSeconds = 5.0,
+                    outputFile = outFile,
+                )
+            assertTrue("0:v:0" in singleUnknownDurCmd)
+            assertTrue("1:a:0" in singleUnknownDurCmd)
+            assertTrue("-shortest" in singleUnknownDurCmd)
+            assertFalse("-t" in singleUnknownDurCmd)
 
             // Single slide without audio
             val singleSilentCmd =
@@ -548,11 +573,13 @@ class IssueFixesTest {
                     perSlideSeconds = 5.0,
                     outputFile = outFile,
                 )
+            assertTrue("0:v:0" in singleSilentCmd)
+            assertFalse("1:a:0" in singleSilentCmd)
             assertTrue("-an" in singleSilentCmd)
             assertTrue("5.000" in singleSilentCmd)
             assertFalse("-shortest" in singleSilentCmd)
 
-            // Multi-slide where audio is shorter than total duration -> loop audio
+            // Multi-slide where audio is shorter than total duration -> loop audio + explicit map
             val multiLoopCmd =
                 TikTokPhotoUtil.buildFfmpegSlideshowCommand(
                     ffmpegPath = "/lib/libffmpeg.so",
@@ -564,7 +591,10 @@ class IssueFixesTest {
                     outputFile = outFile,
                 )
             assertTrue("-stream_loop" in multiLoopCmd)
+            assertTrue("0:v:0" in multiLoopCmd)
+            assertTrue("1:a:0" in multiLoopCmd)
             assertTrue("7.500" in multiLoopCmd)
+            assertTrue("fps=5,format=yuv420p" in multiLoopCmd)
             assertTrue("aac" in multiLoopCmd)
 
             // Multi-slide matching audio duration -> no loop needed
@@ -592,10 +622,25 @@ class IssueFixesTest {
                     perSlideSeconds = 3.0,
                     outputFile = outFile,
                 )
+            assertTrue("0:v:0" in multiSilentCmd)
+            assertFalse("1:a:0" in multiSilentCmd)
             assertTrue("-an" in multiSilentCmd)
             assertTrue("9.000" in multiSilentCmd)
 
-            // FFmpeg runtime environment includes python, ffmpeg, and aria2c (provides libc++_shared.so for librubberband.so)
+            // FFmpeg progress parsing & merge percentage mapping
+            assertEquals(12_500_000L, TikTokPhotoUtil.parseFfmpegProgressMicros("out_time_us=12500000"))
+            assertEquals(8_000_000L, TikTokPhotoUtil.parseFfmpegProgressMicros("out_time_ms=8000000"))
+            assertNull(TikTokPhotoUtil.parseFfmpegProgressMicros("out_time_us=N/A"))
+            assertNull(TikTokPhotoUtil.parseFfmpegProgressMicros("out_time_us=-500"))
+            assertNull(TikTokPhotoUtil.parseFfmpegProgressMicros("frame=120"))
+            assertEquals(65, TikTokPhotoUtil.computeMergeProgressPercent(0L, 60.0))
+            assertEquals(82, TikTokPhotoUtil.computeMergeProgressPercent(30_000_000L, 60.0))
+            assertEquals(99, TikTokPhotoUtil.computeMergeProgressPercent(60_000_000L, 60.0))
+            assertEquals(99, TikTokPhotoUtil.computeMergeProgressPercent(90_000_000L, 60.0))
+            assertEquals(65, TikTokPhotoUtil.computeMergeProgressPercent(10_000_000L, 0.0))
+            assertFalse(TikTokPhotoUtil.cancelTask("non-existent-tiktok-task"))
+
+            // FFmpeg runtime environment prioritizes ffmpeg libs first, with python and aria2c fallbacks
             val env =
                 TikTokPhotoUtil.buildFfmpegEnvironment(
                     packagesDir = File("/data/packages"),
@@ -604,10 +649,10 @@ class IssueFixesTest {
                     existingPath = "/system/bin",
                 )
             val ld = env["LD_LIBRARY_PATH"]!!.replace('\\', '/')
-            val idxPython = ld.indexOf("/data/packages/python/usr/lib")
             val idxFfmpeg = ld.indexOf("/data/packages/ffmpeg/usr/lib")
+            val idxPython = ld.indexOf("/data/packages/python/usr/lib")
             val idxAria2c = ld.indexOf("/data/packages/aria2c/usr/lib")
-            assertTrue(idxPython >= 0 && idxFfmpeg > idxPython && idxAria2c > idxFfmpeg)
+            assertTrue(idxFfmpeg >= 0 && idxPython > idxFfmpeg && idxAria2c > idxPython)
             val pathEnv = env["PATH"]!!.replace('\\', '/')
             assertTrue("/system/bin:" in pathEnv && pathEnv.endsWith("/app/lib/arm64"))
             assertTrue(env["TMPDIR"]!!.replace('\\', '/').endsWith("/data/cache"))

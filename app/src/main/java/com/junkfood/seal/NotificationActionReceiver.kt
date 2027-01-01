@@ -8,6 +8,7 @@ import android.util.Log
 import com.junkfood.seal.App.Companion.context
 import com.junkfood.seal.download.DownloaderV2
 import com.junkfood.seal.util.NotificationUtil
+import com.junkfood.seal.util.TikTokPhotoUtil
 import com.junkfood.seal.util.makeToast
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,10 @@ class NotificationActionReceiver : BroadcastReceiver(), KoinComponent {
     private fun cancelTask(taskId: String?, notificationId: Int, downloader: DownloaderV2) {
         if (taskId.isNullOrEmpty()) return
         NotificationUtil.cancelNotification(notificationId)
+        if (TikTokPhotoUtil.cancelTask(taskId)) {
+            Log.d(TAG, "TikTok task (id:$taskId) was killed.")
+            return
+        }
         val res = downloader.cancel(taskId)
         if (res) {
             Log.d(TAG, "Task (id:$taskId) was killed.")

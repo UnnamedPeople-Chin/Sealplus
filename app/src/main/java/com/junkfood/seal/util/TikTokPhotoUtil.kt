@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.CheckResult
 import com.junkfood.seal.App
@@ -23,10 +24,16 @@ import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -80,6 +87,20 @@ private data class TikWmMusicInfo(
 object TikTokPhotoUtil {
     private const val TAG = "TikTokPhotoUtil"
     private const val TIKWM_BASE_URL = "https://www.tikwm.com"
+    private const val FFMPEG_SLIDESHOW_FPS = 5
+    private const val FFMPEG_SINGLE_SLIDE_CAP_BUFFER_SECONDS = 1.0
+    private const val FFMPEG_STALL_TIMEOUT_MS = 45_000L
+    private const val FFMPEG_MIN_WALL_TIMEOUT_MS = 180_000L
+    private const val FFMPEG_MAX_WALL_TIMEOUT_MS = 900_000L
+    private const val PROGRESS_NOTIFY_MIN_INTERVAL_MS = 400L
+
+    private val activeTasks = ConcurrentHashMap<String, Job>()
+
+    fun cancelTask(taskId: String): Boolean {
+        val job = activeTasks.remove(taskId) ?: return false
+        job.cancel(CancellationException("TikTok task cancelled by user"))
+        return true
+    }
     private const val BROWSER_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -379,6 +400,46 @@ object TikTokPhotoUtil {
         }
     }
 
+    internal fun parseFfmpegProgressMicros(line: String): Long? {
+        val trimmed = line.trim()
+        val rawValue =
+            when {
+                trimmed.startsWith("out_time_us=") -> trimmed.removePrefix("out_time_us=")
+                trimmed.startsWith("out_time_ms=") -> trimmed.removePrefix("out_time_ms=")
+                else -> return null
+            }
+        return rawValue.trim().toLongOrNull()?.takeIf { it >= 0L }
+    }
+
+    internal fun computeMergeProgressPercent(
+        encodedMicros: Long,
+        expectedDurationSeconds: Double,
+    ): Int {
+        if (expectedDurationSeconds <= 0.0 || encodedMicros <= 0L) return 65
+        val ratio = (encodedMicros / (expectedDurationSeconds * 1_000_000.0)).coerceIn(0.0, 1.0)
+        return (65 + (ratio * 34.0).toInt()).coerceIn(65, 99)
+    }
+
+    private fun isFfmpegProgressLine(line: String): Boolean {
+        val eq = line.indexOf('=')
+        if (eq <= 0) return false
+        val key = line.substring(0, eq).trim()
+        return key in
+            setOf(
+                "frame",
+                "fps",
+                "bitrate",
+                "total_size",
+                "out_time_us",
+                "out_time_ms",
+                "out_time",
+                "dup_frames",
+                "drop_frames",
+                "speed",
+                "progress",
+            ) || key.startsWith("stream_")
+    }
+
     internal fun buildFfmpegSlideshowCommand(
         ffmpegPath: String,
         slideFiles: List<File>,
@@ -397,26 +458,29 @@ object TikTokPhotoUtil {
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-progress",
+                "pipe:1",
+                "-nostats",
             )
         val videoEncodeArgs =
             listOf(
                 "-vf",
-                "fps=30,format=yuv420p",
+                "fps=$FFMPEG_SLIDESHOW_FPS,format=yuv420p",
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "ultrafast",
                 "-tune",
                 "stillimage",
                 "-crf",
-                "22",
+                "23",
                 "-pix_fmt",
                 "yuv420p",
             )
-        val audioEncodeArgs = listOf("-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2")
+        val audioEncodeArgs = listOf("-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2")
 
         if (slideFiles.size == 1) {
-            args.addAll(listOf("-loop", "1", "-framerate", "2"))
+            args.addAll(listOf("-loop", "1", "-framerate", "1"))
             if (audioFile == null) {
                 args.addAll(listOf("-t", formatFfmpegSeconds(perSlideSeconds)))
             }
@@ -424,9 +488,24 @@ object TikTokPhotoUtil {
             if (audioFile != null) {
                 args.addAll(listOf("-i", audioFile.absolutePath))
             }
+            args.addAll(listOf("-map", "0:v:0"))
+            if (audioFile != null) {
+                args.addAll(listOf("-map", "1:a:0"))
+            }
             args.addAll(videoEncodeArgs)
             if (audioFile != null) {
                 args.addAll(audioEncodeArgs)
+                val validAudioDuration = audioDurationSeconds?.takeIf { it > 0.5 }
+                if (validAudioDuration != null) {
+                    args.addAll(
+                        listOf(
+                            "-t",
+                            formatFfmpegSeconds(
+                                validAudioDuration + FFMPEG_SINGLE_SLIDE_CAP_BUFFER_SECONDS
+                            ),
+                        )
+                    )
+                }
                 args.add("-shortest")
             } else {
                 args.add("-an")
@@ -448,6 +527,10 @@ object TikTokPhotoUtil {
                     args.addAll(listOf("-stream_loop", "-1"))
                 }
                 args.addAll(listOf("-i", audioFile.absolutePath))
+            }
+            args.addAll(listOf("-map", "0:v:0"))
+            if (audioFile != null) {
+                args.addAll(listOf("-map", "1:a:0"))
             }
             args.addAll(videoEncodeArgs)
             if (audioFile != null) {
@@ -619,6 +702,7 @@ object TikTokPhotoUtil {
                 }.onSuccess { path ->
                     savedPaths.add(path)
                 }.onFailure { th ->
+                    if (th is CancellationException) throw th
                     lastError = th
                     Log.w(TAG, "Failed to download slide ${slideIdx + 1}: ${th.message}")
                 }
@@ -659,6 +743,7 @@ object TikTokPhotoUtil {
                 }.onSuccess { path ->
                     savedPaths.add(path)
                 }.onFailure { th ->
+                    if (th is CancellationException) throw th
                     lastError = th
                     Log.w(TAG, "Failed to download TikTok audio: ${th.message}")
                 }
@@ -687,79 +772,89 @@ object TikTokPhotoUtil {
             post.title.ifBlank {
                 post.author.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "TikTok Photos"
             }
-        val notificationId =
-            "tiktok_photo_${post.id}_${System.currentTimeMillis()}".hashCode()
+        val taskId = "tiktok_photo_${post.id}_${System.currentTimeMillis()}"
+        val notificationId = taskId.hashCode()
 
-        App.applicationScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) {
-                App.context.makeToast(
-                    App.context.getString(R.string.tiktok_saving_photos, total)
-                )
-            }
-            NotificationUtil.notifyProgress(
-                notificationId = notificationId,
-                progress = 0,
-                text = App.context.getString(R.string.tiktok_photo_progress, 0, total),
-                title = postTitle,
-                taskId = null,
-            )
-
-            val result =
-                downloadSelectedMedia(
-                    post = post,
-                    selectedSlideIndices = selectedSlideIndices,
-                    includeAudio = includeAudio,
-                ) { completed, totalItems ->
-                    val pct =
-                        if (totalItems > 0) ((completed * 100f) / totalItems).toInt() else 0
+        val job =
+            App.applicationScope.launch(Dispatchers.IO) {
+                try {
+                    withContext(Dispatchers.Main) {
+                        App.context.makeToast(
+                            App.context.getString(R.string.tiktok_saving_photos, total)
+                        )
+                    }
                     NotificationUtil.notifyProgress(
                         notificationId = notificationId,
-                        progress = pct,
-                        text =
-                            App.context.getString(
-                                R.string.tiktok_photo_progress,
-                                completed,
-                                totalItems,
-                            ),
+                        progress = 0,
+                        text = App.context.getString(R.string.tiktok_photo_progress, 0, total),
                         title = postTitle,
-                        taskId = null,
+                        taskId = taskId,
                     )
-                }
 
-            result
-                .onSuccess { paths ->
-                    val openIntent =
-                        FileUtil.createIntentForOpeningFile(paths.firstOrNull())?.let {
-                            PendingIntent.getActivity(
-                                App.context,
-                                notificationId,
-                                it,
-                                PendingIntent.FLAG_IMMUTABLE,
+                    val result =
+                        downloadSelectedMedia(
+                            post = post,
+                            selectedSlideIndices = selectedSlideIndices,
+                            includeAudio = includeAudio,
+                        ) { completed, totalItems ->
+                            val pct =
+                                if (totalItems > 0) ((completed * 100f) / totalItems).toInt() else 0
+                            NotificationUtil.notifyProgress(
+                                notificationId = notificationId,
+                                progress = pct,
+                                text =
+                                    App.context.getString(
+                                        R.string.tiktok_photo_progress,
+                                        completed,
+                                        totalItems,
+                                    ),
+                                title = postTitle,
+                                taskId = taskId,
                             )
                         }
-                    val savedText =
-                        App.context.getString(R.string.tiktok_photos_saved, paths.size)
-                    NotificationUtil.finishNotification(
-                        notificationId = notificationId,
-                        title = postTitle,
-                        text = savedText,
-                        intent = openIntent,
-                    )
-                    withContext(Dispatchers.Main) { App.context.makeToast(savedText) }
-                }
-                .onFailure { th ->
+
+                    result
+                        .onSuccess { paths ->
+                            val openIntent =
+                                FileUtil.createIntentForOpeningFile(paths.firstOrNull())?.let {
+                                    PendingIntent.getActivity(
+                                        App.context,
+                                        notificationId,
+                                        it,
+                                        PendingIntent.FLAG_IMMUTABLE,
+                                    )
+                                }
+                            val savedText =
+                                App.context.getString(R.string.tiktok_photos_saved, paths.size)
+                            NotificationUtil.finishNotification(
+                                notificationId = notificationId,
+                                title = postTitle,
+                                text = savedText,
+                                intent = openIntent,
+                            )
+                            withContext(Dispatchers.Main) { App.context.makeToast(savedText) }
+                        }
+                        .onFailure { th ->
+                            if (th is CancellationException) throw th
+                            NotificationUtil.cancelNotification(notificationId)
+                            NotificationUtil.notifyError(
+                                title = postTitle,
+                                textId = R.string.tiktok_photos_failed,
+                                notificationId = notificationId,
+                                report = th.message ?: "Unknown error",
+                            )
+                            withContext(Dispatchers.Main) {
+                                App.context.makeToast(R.string.tiktok_photos_failed)
+                            }
+                        }
+                } catch (_: CancellationException) {
                     NotificationUtil.cancelNotification(notificationId)
-                    NotificationUtil.notifyError(
-                        title = postTitle,
-                        textId = R.string.tiktok_photos_failed,
-                        notificationId = notificationId,
-                        report = th.message ?: "Unknown error",
-                    )
-                    withContext(Dispatchers.Main) {
-                        App.context.makeToast(R.string.tiktok_photos_failed)
-                    }
+                } finally {
+                    activeTasks.remove(taskId)
                 }
-        }
+            }
+        activeTasks[taskId] = job
+        if (!job.isActive) activeTasks.remove(taskId)
     }
 
     private fun probeAudioDurationSeconds(audioFile: File, fallbackSeconds: Int?): Double? {
@@ -839,8 +934,8 @@ object TikTokPhotoUtil {
         val aria2cLibDir = File(packagesDir, "aria2c/usr/lib")
         val ldLibraryPath =
             listOf(
-                    pythonLibDir.absolutePath,
                     ffmpegLibDir.absolutePath,
+                    pythonLibDir.absolutePath,
                     aria2cLibDir.absolutePath,
                 )
                 .joinToString(":")
@@ -875,28 +970,119 @@ object TikTokPhotoUtil {
         return ffmpegBin to buildFfmpegEnvironment(packagesDir, binDir, appContext.cacheDir)
     }
 
-    private fun runFfmpegProcess(command: List<String>, workDir: File, env: Map<String, String>) {
+    private suspend fun runFfmpegProcess(
+        command: List<String>,
+        workDir: File,
+        env: Map<String, String>,
+        expectedDurationSeconds: Double,
+        onProgressPercent: (Int) -> Unit = {},
+    ) = coroutineScope {
         val processBuilder = ProcessBuilder(command).directory(workDir).redirectErrorStream(true)
         processBuilder.environment().putAll(env)
         val process = processBuilder.start()
+        val startedAtNs = System.nanoTime()
+        val lastProgressAtNs = AtomicLong(startedAtNs)
+        val lastEncodedMicros = AtomicLong(-1L)
+        val timeoutReason = AtomicReference<String?>(null)
+        val maxWallTimeMs =
+            maxOf(FFMPEG_MIN_WALL_TIMEOUT_MS, (expectedDurationSeconds * 6_000.0).toLong())
+                .coerceAtMost(FFMPEG_MAX_WALL_TIMEOUT_MS)
+
+        val watchdog =
+            launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(2_000L)
+                    val nowNs = System.nanoTime()
+                    val idleMs = TimeUnit.NANOSECONDS.toMillis(nowNs - lastProgressAtNs.get())
+                    val totalMs = TimeUnit.NANOSECONDS.toMillis(nowNs - startedAtNs)
+                    when {
+                        idleMs >= FFMPEG_STALL_TIMEOUT_MS -> {
+                            val lastSec =
+                                lastEncodedMicros.get().takeIf { it >= 0L }?.div(1_000_000.0)
+                            timeoutReason.compareAndSet(
+                                null,
+                                "FFmpeg stalled for ${idleMs / 1000}s without progress" +
+                                    (lastSec?.let {
+                                        " (last encoded: ${formatFfmpegSeconds(it)}s)"
+                                    } ?: ""),
+                            )
+                            process.destroyForcibly()
+                            break
+                        }
+                        totalMs >= maxWallTimeMs -> {
+                            timeoutReason.compareAndSet(
+                                null,
+                                "FFmpeg exceeded ${maxWallTimeMs / 1000}s render timeout",
+                            )
+                            process.destroyForcibly()
+                            break
+                        }
+                    }
+                }
+            }
+
+        val cancelHandle =
+            coroutineContext[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    process.destroyForcibly()
+                }
+            }
+
         var completed = false
         val tailLines = ArrayDeque<String>(40)
+        var lastNotifiedPct = -1
+        var lastNotifyAtNs = 0L
         try {
             process.inputStream.bufferedReader().useLines { lines ->
                 for (line in lines) {
-                    if (tailLines.size >= 40) tailLines.removeFirst()
-                    tailLines.addLast(line)
+                    if (!isActive) throw CancellationException("FFmpeg render cancelled")
+                    val micros = parseFfmpegProgressMicros(line)
+                    if (micros != null) {
+                        if (micros > lastEncodedMicros.get()) {
+                            lastEncodedMicros.set(micros)
+                            lastProgressAtNs.set(System.nanoTime())
+                        }
+                        val pct = computeMergeProgressPercent(micros, expectedDurationSeconds)
+                        val nowNs = System.nanoTime()
+                        val elapsedSinceNotifyMs =
+                            TimeUnit.NANOSECONDS.toMillis(nowNs - lastNotifyAtNs)
+                        if (
+                            pct > lastNotifiedPct &&
+                                elapsedSinceNotifyMs >= PROGRESS_NOTIFY_MIN_INTERVAL_MS
+                        ) {
+                            lastNotifiedPct = pct
+                            lastNotifyAtNs = nowNs
+                            onProgressPercent(pct)
+                        }
+                    } else if (line.trim() == "progress=end") {
+                        lastProgressAtNs.set(System.nanoTime())
+                    } else if (!isFfmpegProgressLine(line) && line.isNotBlank()) {
+                        if (tailLines.size >= 40) tailLines.removeFirst()
+                        tailLines.addLast(line)
+                    }
                 }
             }
             val exitCode = process.waitFor()
             completed = true
+            timeoutReason.get()?.let { reason ->
+                val tail = tailLines.joinToString("\n")
+                throw IOException(if (tail.isNotBlank()) "$reason\n$tail" else reason)
+            }
             if (exitCode != 0) {
                 val tail = tailLines.joinToString("\n").ifBlank { "No FFmpeg error output" }
                 throw IOException("FFmpeg failed (exit $exitCode): $tail")
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (ioe: IOException) {
+            timeoutReason.get()?.let { reason ->
+                val tail = tailLines.joinToString("\n")
+                throw IOException(if (tail.isNotBlank()) "$reason\n$tail" else reason, ioe)
+            }
+            throw ioe
         } finally {
+            watchdog.cancel()
+            cancelHandle?.dispose()
             if (!completed) {
                 process.destroyForcibly()
             }
@@ -909,6 +1095,7 @@ object TikTokPhotoUtil {
         selectedSlideIndices: List<Int>,
         onDownloadProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
         onRendering: () -> Unit = {},
+        onRenderProgress: (percent: Int) -> Unit = {},
     ): Result<String> =
         withContext(Dispatchers.IO) {
             val validIndices =
@@ -922,6 +1109,16 @@ object TikTokPhotoUtil {
 
             runCatching {
                 App.awaitLibrariesInitialized()
+                val wakeLock =
+                    runCatching {
+                        val pm =
+                            App.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SealPlus::TikTokVideoMerge")
+                            ?.apply {
+                                setReferenceCounted(false)
+                                acquire(FFMPEG_MAX_WALL_TIMEOUT_MS + 30_000L)
+                            }
+                    }.getOrNull()
                 val workDir =
                     File(
                             App.context.cacheDir,
@@ -960,6 +1157,12 @@ object TikTokPhotoUtil {
                         audioFile?.let { probeAudioDurationSeconds(it, post.musicDurationSeconds) }
                     val perSlideSeconds =
                         computeSlideDurationSeconds(slideFiles.size, audioDuration)
+                    val expectedDurationSeconds =
+                        if (slideFiles.size == 1) {
+                            audioDuration?.takeIf { it > 0.5 } ?: perSlideSeconds
+                        } else {
+                            perSlideSeconds * slideFiles.size
+                        }
                     val concatFile =
                         if (slideFiles.size >= 2) {
                             File(workDir, "slides.txt").apply {
@@ -982,7 +1185,13 @@ object TikTokPhotoUtil {
                             perSlideSeconds = perSlideSeconds,
                             outputFile = tempOut,
                         )
-                    runFfmpegProcess(command, workDir, env)
+                    runFfmpegProcess(
+                        command = command,
+                        workDir = workDir,
+                        env = env,
+                        expectedDurationSeconds = expectedDurationSeconds,
+                        onProgressPercent = onRenderProgress,
+                    )
                     if (!tempOut.exists() || tempOut.length() <= 0L) {
                         throw IOException("Generated video file is empty")
                     }
@@ -1027,6 +1236,9 @@ object TikTokPhotoUtil {
                     )
                     finalFile.absolutePath
                 } finally {
+                    runCatching {
+                        if (wakeLock?.isHeld == true) wakeLock.release()
+                    }
                     runCatching { workDir.deleteRecursively() }
                 }
             }.onFailure { th ->
@@ -1043,87 +1255,107 @@ object TikTokPhotoUtil {
             post.title.ifBlank {
                 post.author.takeIf { it.isNotEmpty() }?.let { "@$it" } ?: "TikTok Video"
             }
-        val notificationId =
-            "tiktok_video_${post.id}_${System.currentTimeMillis()}".hashCode()
+        val taskId = "tiktok_video_${post.id}_${System.currentTimeMillis()}"
+        val notificationId = taskId.hashCode()
         val hasAudio = !post.musicUrl.isNullOrBlank()
         val totalAssets = validCount + if (hasAudio) 1 else 0
 
-        App.applicationScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) {
-                App.context.makeToast(R.string.tiktok_creating_video)
-            }
-            NotificationUtil.notifyProgress(
-                notificationId = notificationId,
-                progress = 0,
-                text = App.context.getString(R.string.tiktok_photo_progress, 0, totalAssets),
-                title = postTitle,
-                taskId = null,
-            )
-
-            val result =
-                downloadAsVideo(
-                    post = post,
-                    selectedSlideIndices = selectedSlideIndices,
-                    onDownloadProgress = { completed, total ->
-                        val pct =
-                            if (total > 0) ((completed * 65f) / total).toInt().coerceIn(0, 65)
-                            else 65
-                        NotificationUtil.notifyProgress(
-                            notificationId = notificationId,
-                            progress = pct,
-                            text =
-                                App.context.getString(
-                                    R.string.tiktok_photo_progress,
-                                    completed,
-                                    total,
-                                ),
-                            title = postTitle,
-                            taskId = null,
-                        )
-                    },
-                    onRendering = {
-                        NotificationUtil.notifyProgress(
-                            notificationId = notificationId,
-                            progress = -1,
-                            text = App.context.getString(R.string.tiktok_merging_video),
-                            title = postTitle,
-                            taskId = null,
-                        )
-                    },
-                )
-
-            result
-                .onSuccess { videoPath ->
-                    val openIntent =
-                        FileUtil.createIntentForOpeningFile(videoPath)?.let {
-                            PendingIntent.getActivity(
-                                App.context,
-                                notificationId,
-                                it,
-                                PendingIntent.FLAG_IMMUTABLE,
-                            )
-                        }
-                    val savedText = App.context.getString(R.string.tiktok_video_saved)
-                    NotificationUtil.finishNotification(
-                        notificationId = notificationId,
-                        title = postTitle,
-                        text = savedText,
-                        intent = openIntent,
-                    )
-                    withContext(Dispatchers.Main) { App.context.makeToast(savedText) }
-                }
-                .onFailure { th ->
-                    NotificationUtil.cancelNotification(notificationId)
-                    NotificationUtil.notifyError(
-                        title = postTitle,
-                        textId = R.string.tiktok_video_failed,
-                        notificationId = notificationId,
-                        report = th.message ?: "Unknown error",
-                    )
+        val job =
+            App.applicationScope.launch(Dispatchers.IO) {
+                try {
                     withContext(Dispatchers.Main) {
-                        App.context.makeToast(R.string.tiktok_video_failed)
+                        App.context.makeToast(R.string.tiktok_creating_video)
                     }
+                    NotificationUtil.notifyProgress(
+                        notificationId = notificationId,
+                        progress = 0,
+                        text = App.context.getString(R.string.tiktok_photo_progress, 0, totalAssets),
+                        title = postTitle,
+                        taskId = taskId,
+                    )
+
+                    val result =
+                        downloadAsVideo(
+                            post = post,
+                            selectedSlideIndices = selectedSlideIndices,
+                            onDownloadProgress = { completed, total ->
+                                val pct =
+                                    if (total > 0) ((completed * 65f) / total).toInt().coerceIn(0, 65)
+                                    else 65
+                                NotificationUtil.notifyProgress(
+                                    notificationId = notificationId,
+                                    progress = pct,
+                                    text =
+                                        App.context.getString(
+                                            R.string.tiktok_photo_progress,
+                                            completed,
+                                            total,
+                                        ),
+                                    title = postTitle,
+                                    taskId = taskId,
+                                )
+                            },
+                            onRendering = {
+                                NotificationUtil.notifyProgress(
+                                    notificationId = notificationId,
+                                    progress = 65,
+                                    text = App.context.getString(R.string.tiktok_merging_video),
+                                    title = postTitle,
+                                    taskId = taskId,
+                                )
+                            },
+                            onRenderProgress = { pct ->
+                                NotificationUtil.notifyProgress(
+                                    notificationId = notificationId,
+                                    progress = pct,
+                                    text =
+                                        "${App.context.getString(R.string.tiktok_merging_video)} ($pct%)",
+                                    title = postTitle,
+                                    taskId = taskId,
+                                )
+                            },
+                        )
+
+                    result
+                        .onSuccess { videoPath ->
+                            val openIntent =
+                                FileUtil.createIntentForOpeningFile(videoPath)?.let {
+                                    PendingIntent.getActivity(
+                                        App.context,
+                                        notificationId,
+                                        it,
+                                        PendingIntent.FLAG_IMMUTABLE,
+                                    )
+                                }
+                            val savedText = App.context.getString(R.string.tiktok_video_saved)
+                            NotificationUtil.finishNotification(
+                                notificationId = notificationId,
+                                title = postTitle,
+                                text = savedText,
+                                intent = openIntent,
+                            )
+                            withContext(Dispatchers.Main) { App.context.makeToast(savedText) }
+                        }
+                        .onFailure { th ->
+                            if (th is CancellationException) throw th
+                            NotificationUtil.cancelNotification(notificationId)
+                            NotificationUtil.notifyError(
+                                title = postTitle,
+                                textId = R.string.tiktok_video_failed,
+                                notificationId = notificationId,
+                                report = th.message ?: "Unknown error",
+                            )
+                            withContext(Dispatchers.Main) {
+                                App.context.makeToast(R.string.tiktok_video_failed)
+                            }
+                        }
+                } catch (_: CancellationException) {
+                    NotificationUtil.cancelNotification(notificationId)
+                } finally {
+                    activeTasks.remove(taskId)
                 }
-        }
+            }
+        activeTasks[taskId] = job
+        if (!job.isActive) activeTasks.remove(taskId)
     }
 }

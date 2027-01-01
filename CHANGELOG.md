@@ -5,6 +5,12 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.4] - 2027-01-01
+
+### 🐛 Bug Fixes
+- **Fix TikTok Photo-to-MP4 Hang & Slow Rendering**: Replaced `30 fps` `veryfast` software encoding on static slides with `5 fps` `ultrafast` (`-tune stillimage`, `yuv420p`) and explicit `-map 0:v:0` / `-map 1:a:0` stream selection, paired single-slide `-loop 1 -shortest` with an explicit `-t` cap so FFmpeg cannot spin indefinitely on audio EOF or embedded cover art, and prioritized `ffmpeg/usr/lib` first in `LD_LIBRARY_PATH`.
+- **Live Merge Progress, Stall Watchdog & Cancel Support**: Enabled `-progress pipe:1` to drive determinate notification progress (`65%` to `99%`) during MP4 merging, added a `45s` stall watchdog and wall-clock timeout so stuck renders fail cleanly with diagnostics instead of hanging forever, held a scoped `PARTIAL_WAKE_LOCK` during rendering, and wired the notification **Cancel** action to terminate active TikTok photo/video jobs immediately.
+
 ## [3.6.3] - 2026-12-25
 
 ### 🐛 Bug Fixes

@@ -69,6 +69,11 @@ jobs:
           echo "$ANDROID_SIGNING_KEY" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/release.jks"
           echo "HAS_SIGNING_KEY=true" >> "$GITHUB_OUTPUT"
 
+      - name: Run unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testGenericDebugUnitTest --no-daemon --no-scan
+
       - name: Build and sign Release APKs
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
