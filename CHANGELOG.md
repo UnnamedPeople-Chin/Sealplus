@@ -5,6 +5,11 @@ All notable changes (starting from v1.7.3) to stable releases will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.6.5] - 2027-01-01
+
+### 🐛 Bug Fixes
+- **Fix Update Bottom Sheet Disappearing on Tap**: Stabilized `rememberModalBottomSheetState`'s `confirmValueChange` callback with `rememberUpdatedState` and restricted dismissal veto strictly to `SheetValue.Hidden`, preventing Compose Material 3 from recreating a `Hidden` `SheetState` when tapping **Update** flips `isDownloading` from `false` to `true` (which previously hid the sheet while the APK kept downloading invisibly in the background). Also show the indeterminate download bar immediately on tap before the first progress bytes arrive.
+
 ## [3.6.4] - 2027-01-01
 
 ### 🐛 Bug Fixes

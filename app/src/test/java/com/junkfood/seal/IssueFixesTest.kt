@@ -1,9 +1,12 @@
 package com.junkfood.seal
 
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
 import com.junkfood.seal.download.Task
 import com.junkfood.seal.download.TaskFactory
 import com.junkfood.seal.download.decodeTaskList
 import com.junkfood.seal.download.encodeTaskList
+import com.junkfood.seal.ui.page.shouldAllowUpdateSheetTransition
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.FileUtil
 import com.junkfood.seal.util.Format
@@ -790,5 +793,15 @@ class IssueFixesTest {
         )
         assertEquals("59.7 MB", ReleaseNotesParser.formatApkSize(parsedAssets[0].size))
         assertEquals(524_288L, UpdateUtil.parseHumanSizeBytes("512 KB"))
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun updateSheetTransition_allowsExpandingWhileDownloadingAndBlocksHidingOnly() {
+        assertTrue(shouldAllowUpdateSheetTransition(isDownloading = true, targetValue = SheetValue.Expanded))
+        assertTrue(shouldAllowUpdateSheetTransition(isDownloading = true, targetValue = SheetValue.PartiallyExpanded))
+        assertFalse(shouldAllowUpdateSheetTransition(isDownloading = true, targetValue = SheetValue.Hidden))
+        assertTrue(shouldAllowUpdateSheetTransition(isDownloading = false, targetValue = SheetValue.Hidden))
+        assertTrue(shouldAllowUpdateSheetTransition(isDownloading = false, targetValue = SheetValue.Expanded))
     }
 }

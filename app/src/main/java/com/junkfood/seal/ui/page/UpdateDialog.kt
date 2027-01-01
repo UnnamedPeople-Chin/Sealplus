@@ -39,6 +39,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -48,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -153,6 +155,7 @@ fun UpdateDialog(
                 is UpdateUtil.DownloadStatus.Finished -> triggerInstall()
                 is UpdateUtil.DownloadStatus.Progress -> {}
                 UpdateUtil.DownloadStatus.NotYet -> {
+                    currentDownloadStatus = UpdateUtil.DownloadStatus.Progress(-1)
                     updateJob?.cancel()
                     updateJob =
                         scope.launch {
@@ -180,6 +183,12 @@ fun UpdateDialog(
         isUpdateAvailable = isUpdateAvailable,
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun shouldAllowUpdateSheetTransition(
+    isDownloading: Boolean,
+    targetValue: SheetValue,
+): Boolean = !(isDownloading && targetValue == SheetValue.Hidden)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -221,18 +230,34 @@ fun UpdateDialogImpl(
         }
     val scrollState = rememberScrollState()
     val isDownloading = downloadStatus is UpdateUtil.DownloadStatus.Progress
+    val isDownloadingState = rememberUpdatedState(isDownloading)
+    // Keep confirmValueChange reference stable so rememberModalBottomSheetState
+    // does not recreate SheetState(Hidden) when isDownloading flips false -> true.
+    val confirmSheetValueChange =
+        remember(isDownloadingState) {
+            { targetValue: SheetValue ->
+                shouldAllowUpdateSheetTransition(
+                    isDownloading = isDownloadingState.value,
+                    targetValue = targetValue,
+                )
+            }
+        }
     val sheetState =
         rememberModalBottomSheetState(
             skipPartiallyExpanded = true,
-            confirmValueChange = { !isDownloading },
+            confirmValueChange = confirmSheetValueChange,
         )
+    val sheetProperties =
+        remember(isDownloading) {
+            ModalBottomSheetProperties(shouldDismissOnBackPress = !isDownloading)
+        }
     val recessedSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
 
     SealModalBottomSheet(
-        onDismissRequest = { if (!isDownloading) onDismissRequest() },
+        onDismissRequest = { if (!isDownloadingState.value) onDismissRequest() },
         sheetState = sheetState,
         contentPadding = PaddingValues(horizontal = 20.dp),
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !isDownloading),
+        properties = sheetProperties,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
